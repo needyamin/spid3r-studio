@@ -15,5 +15,5 @@ Requires: xtool installed + Apple ID auth (`xtool auth`) + device in Developer M
 - Deep links / OAuth (`A-53`): Configure `deepLinks` / `auth.redirectScheme` in `studio.json` to emit `CFBundleURLTypes` in `Info.plist` and route `.onOpenURL` callbacks into `App.on_deep_link`.
 
 ## Release Packaging
-- Build in release mode with `spid3r run studio.matrix build <appdir> --target ios --release`.
+- Build in release mode with `spid3r run studio.mt build <appdir> --target ios --release`.
 - Review `Entitlements.plist` and `sbom.json` before App Store / TestFlight submission.

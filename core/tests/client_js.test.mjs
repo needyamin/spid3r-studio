@@ -1,5 +1,5 @@
 // core/tests/client_js.test.mjs
-// Persistent zero-dependency Node test suite for ClientJS.matrix and wasmhost.template.html (A-22).
+// Persistent zero-dependency Node test suite for ClientJS.mt and wasmhost.template.html (A-22).
 // Run with: node --test core/tests/client_js.test.mjs
 
 import test from 'node:test';
@@ -17,12 +17,12 @@ const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '../..');
 
 function extractClientJs() {
-  const src = fs.readFileSync(path.join(ROOT, 'frameworks/studio/ClientJS.matrix'), 'utf8');
+  const src = fs.readFileSync(path.join(ROOT, 'frameworks/studio/ClientJS.mt'), 'utf8');
   const startMarker = 'return r#"';
   const start = src.indexOf(startMarker);
-  assert.ok(start >= 0, 'ClientJS.matrix must contain return r#"..."#');
+  assert.ok(start >= 0, 'ClientJS.mt must contain return r#"..."#');
   const end = src.lastIndexOf('"#');
-  assert.ok(end > start + startMarker.length, 'ClientJS.matrix must close raw string');
+  assert.ok(end > start + startMarker.length, 'ClientJS.mt must close raw string');
   return src.slice(start + startMarker.length, end);
 }
 
@@ -747,7 +747,7 @@ test('wasmhost: __studioBack checks router.active stack depth, offline banner to
   const env = createDomEnv({
     onLine: false,
     fetch: async (url) => {
-      assert.equal(url, 'app.matrix');
+      assert.equal(url, 'app.mt');
       return {
         ok: true,
         async text() {
@@ -1283,9 +1283,9 @@ test('wasmhost A-53: cold-launch deep link arriving mid-boot executes AFTER init
 
   vm.runInContext(hostJs, env.sandbox);
   await new Promise((r) => setTimeout(r, 15));
-  // Native host delivers cold-launch deep link BEFORE app.matrix fetch completes
+  // Native host delivers cold-launch deep link BEFORE app.mt fetch completes
   assert.equal(env.window.__studioDeepLink('myapp://auth/callback?code=cold42'), true);
-  // Now complete app.matrix fetch
+  // Now complete app.mt fetch
   resolveFetch();
   await new Promise((r) => setTimeout(r, 80));
 
@@ -1415,14 +1415,14 @@ test('spid3r.wasm A-03 & v1.5.0: persistent evalSession runs demo bundle + enum/
   try {
     const cleanEnv = { ...process.env };
     delete cleanEnv.SPID3R_PATH;
-    execFileSync('spid3r', ['run', 'studio.matrix', 'build', 'workspace/demo', '--target', 'web', '-o', tmpOut], {
+    execFileSync('spid3r', ['run', 'studio.mt', 'build', 'examples/demo', '--target', 'web', '-o', tmpOut], {
       cwd: ROOT,
       env: cleanEnv,
       stdio: 'pipe',
     });
-    const flat = fs.readFileSync(path.join(tmpOut, 'web/app.matrix'), 'utf8');
+    const flat = fs.readFileSync(path.join(tmpOut, 'web/app.mt'), 'utf8');
     const cut = flat.lastIndexOf('// @@STUDIO_MAIN_START@@');
-    assert.ok(cut > 0, 'bundled demo app.matrix contains @@STUDIO_MAIN_START@@ marker');
+    assert.ok(cut > 0, 'bundled demo app.mt contains @@STUDIO_MAIN_START@@ marker');
 
     const initRes = sp.evalSession(flat.slice(0, cut), 'vm');
     assert.equal(initRes.ok, true, 'persistent session init succeeds: ' + (initRes.error || ''));
@@ -1492,9 +1492,9 @@ test('spid3r.wasm A-03 & v1.5.0: persistent evalSession runs demo bundle + enum/
   }
 });
 
-test('ClientJS A-22: standalone frameworks/studio/client.js matches ClientJS.matrix exactly', () => {
+test('ClientJS A-22: standalone frameworks/studio/client.js matches ClientJS.mt exactly', () => {
   const standalone = fs.readFileSync(path.join(ROOT, 'frameworks/studio/client.js'), 'utf8');
-  assert.equal(standalone, extractClientJs(), 'client.js is byte-for-byte synced with ClientJS.matrix');
+  assert.equal(standalone, extractClientJs(), 'client.js is byte-for-byte synced with ClientJS.mt');
 });
 
 test('wasmhost A-16 & A-26: worker fallback sets observable indicator and IndexedDB hydrates/mirrors storage', async () => {

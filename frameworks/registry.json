@@ -14,7 +14,7 @@
       "name": "Spid3r Studio Declarative UI Framework",
       "path": "studio/",
       "version": "1.5.0",
-      "modules": ["Util", "Errors", "Theme", "I18n", "State", "Storage", "Store", "Router", "Bridge", "Components", "CSS", "Render", "ClientJS", "Http", "App"],
+      "modules": ["Util", "Errors", "Log", "Validate", "EventBus", "Store", "Theme", "I18n", "State", "Storage", "Router", "Bridge", "Cache", "Cookies", "Session", "Components", "CSS", "Render", "ClientJS", "App", "Http"],
       "description": "Zero-dependency cross-platform reactive UI, DOM morphing, router, theme engine, and host effects."
     },
     {

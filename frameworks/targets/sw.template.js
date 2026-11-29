@@ -9,7 +9,7 @@ var PRECACHE_URLS = [
   './spid3r.js',
   './spid3r.wasm',
   './wasmworker.js',
-  './app.matrix'
+  './app.mt'
 ];
 
 self.addEventListener('install', function(ev) {

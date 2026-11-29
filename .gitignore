@@ -3,24 +3,23 @@
 dist/
 target/
 *.exe
-*.matrixc
+*.mtc
 *.ipa
 *.apk
 *.aab
 *.tmp
 ._tmp_*
 
-# Downloads, SDK installers & cached toolchains (keep downloads/packages/catalog.json tracked)
-downloads/xtool/
-downloads/wasm-runtime/
-downloads/installers/
+# Legacy toolchain cache (toolchains now live in the per-user SDK home,
+# e.g. %LOCALAPPDATA%\AppStudio\toolchains — never inside the repo)
+downloads/
 *.xip
 *.AppImage
 .xtool/
 
 # Generated logs & diagnostic reports
-documents/logs/*.log
-documents/reports/*.json
+docs/logs/*.log
+docs/reports/*.json
 
 # Runtime storage & transient dev/test artifacts
 **/storage/
@@ -36,11 +35,13 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
-# Local agent memory & local-only Spid3r bug tracker (never push to GitHub)
+# Local agent memory, secrets & local-only Spid3r bug tracker (never push to GitHub)
+.env
+.env.local
 .workbuddy-ai/
 AGENTS.md
 bugs.html
+plan.html
 
-# User workspace projects (keep official workspace/demo showcase tracked for CI & tests)
-workspace/*
-!workspace/demo/
+# User apps are created anywhere on disk now; keep any legacy local apps out of git
+workspace/

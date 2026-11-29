@@ -264,7 +264,7 @@ html,body{margin:0;padding:0;height:100%;background:#f4f5fb;}
       return Promise.resolve(lookup(cachedLineMap));
     }
     if (typeof fetch !== 'function') { return Promise.resolve(''); }
-    return fetch('app.matrix.map.json').then(function(r) {
+    return fetch('app.mt.map.json').then(function(r) {
       if (!r || !r.ok) { cachedLineMap = []; return ''; }
       return r.json().then(function(arr) {
         cachedLineMap = Array.isArray(arr) ? arr : [];
@@ -620,7 +620,7 @@ html,body{margin:0;padding:0;height:100%;background:#f4f5fb;}
       bootLog('loading studio wasm worker…');
       await hydrateDurableIosStorage();
       await hydrateWebIndexedDb();
-      appSrc = await fetchText('app.matrix');
+      appSrc = await fetchText('app.mt');
       eventQueue.unshift(null);
       var ok = await startWorker();
       if (ok) {

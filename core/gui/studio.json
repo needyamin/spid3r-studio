@@ -2,7 +2,7 @@
   "name": "AppStudio Control Center",
   "bundleID": "sh.appstudio.controlcenter",
   "version": "1.0.0",
-  "entry": "main.matrix",
+  "entry": "main.mt",
   "theme": {
     "mode": "light",
     "primary": "#4f46e5"
