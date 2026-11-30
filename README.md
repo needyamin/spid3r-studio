@@ -4,7 +4,7 @@
 
 **Spid3r Studio (v1.5.0)** is a cross-platform declarative UI framework, scope-aware bundler (`FlatKit`), CLI driver, and **MVC Desktop Control Panel** built natively in [Spid3r v1.5.0](https://github.com/needyamin/spid3r). Build, preview, and package applications for **Web / Mobile PWA**, **Windows**, **macOS**, **Linux**, **Android**, and **iOS** from a single `.mt` codebase — including building, signing, and USB-installing iOS `.ipa` packages on physical iPhones without a Mac via `xtool`.
 
-<img width="1919" height="1028" alt="AppStudio Control Panel" src="https://github.com/user-attachments/assets/e654cebb-3b59-46cd-b7cb-c259469c76d8" />
+<img width="1204" height="711" alt="appstudio" src="https://github.com/user-attachments/assets/87fa5431-b479-4e41-bdfe-fddb4a5dba0c" />
 
 ---
 

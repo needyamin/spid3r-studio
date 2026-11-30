@@ -45,3 +45,4 @@ plan.html
 
 # User apps are created anywhere on disk now; keep any legacy local apps out of git
 workspace/
+examples/LiveTV/

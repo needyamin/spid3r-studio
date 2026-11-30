@@ -14,13 +14,94 @@ import threading
 import time
 
 
+def _usbipd_diagnosis() -> str:
+    """Best-effort WSL hint: figure out where the iPhone is stuck in the USB chain."""
+    for exe in ("usbipd.exe", "usbipd"):
+        try:
+            out = subprocess.run([exe, "list"], capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if out.returncode != 0:
+            continue
+
+        section = ""
+        attached = None
+        not_shared = None
+        persisted = False
+        for raw in out.stdout.splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            low = line.lower()
+            if low.startswith("connected"):
+                section = "connected"
+                continue
+            if low.startswith("persisted"):
+                section = "persisted"
+                continue
+            if "busid" in low or low.startswith("guid"):
+                continue
+            if not any(k in low for k in ("apple", "iphone", "ipad")):
+                continue
+            if section == "persisted":
+                persisted = True
+                continue
+            busid = line.split()[0]
+            if "attached" in low:
+                attached = busid
+            elif not_shared is None:
+                not_shared = busid
+
+        if attached:
+            return (
+                "  Windows shows the iPhone attached to WSL (busid " + attached + "),\n"
+                "  so the device side is fine -> check that it is unlocked and trusted,\n"
+                "  and that usbmuxd is running in WSL: sudo usbmuxd -f -v\n"
+            )
+        if not_shared:
+            return (
+                "  The iPhone is plugged in but not forwarded to WSL. Run (admin PowerShell):\n"
+                "    usbipd bind --busid " + not_shared + "\n"
+                "    usbipd attach --wsl --busid " + not_shared + "\n"
+            )
+        if persisted:
+            return (
+                "  usbipd remembers the iPhone but it is NOT plugged in right now.\n"
+                "  Connect it by USB, unlock it, then run: usbipd list\n"
+            )
+        return "  Windows does not see an Apple device either -> the iPhone is not plugged in.\n"
+    return ""
+
+
+def _no_device_message() -> str:
+    return (
+        "error: no iPhone detected (idevice_id -l returned nothing).\n"
+        "\n"
+        "  Fix:\n"
+        "    1. Connect the iPhone by USB and unlock it.\n"
+        "    2. Tap 'Trust This Computer' on the phone.\n"
+        "    3. Make sure Developer Mode is on (Settings > Privacy & Security > Developer Mode).\n"
+        "    4. Forward the device into WSL, then re-run the install.\n"
+        "\n"
+        + _usbipd_diagnosis()
+    )
+
+
 def detect_udid() -> bytes:
-    out = subprocess.check_output(["idevice_id", "-l"], text=True, timeout=8)
+    try:
+        out = subprocess.check_output(["idevice_id", "-l"], text=True, timeout=8)
+    except FileNotFoundError:
+        raise RuntimeError(
+            "idevice_id not found. Install the tools in WSL:\n"
+            "    sudo apt install libimobiledevice-utils usbmuxd"
+        )
+    except subprocess.CalledProcessError as e:
+        raise RuntimeError(f"idevice_id failed: {e}")
     for line in out.splitlines():
         u = line.strip()
         if u:
             return u.encode("utf-8")
-    raise RuntimeError("No connected iOS device found via idevice_id -l")
+    raise RuntimeError(_no_device_message())
 
 
 def install_ipa(ipa_path: str, udid_arg: str = "") -> int:
@@ -234,7 +315,19 @@ def main() -> int:
     parser.add_argument("ipa", help="Path to signed .ipa file")
     parser.add_argument("--udid", default="", help="Target device UDID (optional)")
     args = parser.parse_args()
-    return install_ipa(args.ipa, args.udid)
+    try:
+        return install_ipa(args.ipa, args.udid)
+    except RuntimeError as e:
+        print(str(e), file=sys.stderr)
+        if os.path.isfile(args.ipa):
+            print(
+                "\n  The signed .ipa is ready at:\n    " + args.ipa + "\n"
+                "  You can also install it manually:\n"
+                "    - open the package folder and run: xtool install\n"
+                "    - or drag the .ipa onto Apple Devices / Xcode Devices\n",
+                file=sys.stderr,
+            )
+        return 3
 
 
 if __name__ == "__main__":

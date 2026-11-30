@@ -238,6 +238,16 @@ fn write_pwa_png_icons(icon_src: string, outdir: string) -> bool {
     let p192 = outdir + "/icon-192.png";
     let p512 = outdir + "/icon-512.png";
     if icon_src != "" and fs.file_ext(icon_src) == "png" {
+        // Prefer pre-sized siblings (assets/icon-192.png + assets/icon-512.png) so the
+        // manifest's declared sizes match the real pixel dimensions of each file.
+        let adir = fs.dir_name(icon_src);
+        let sized_192 = adir + "/icon-192.png";
+        let sized_512 = adir + "/icon-512.png";
+        if file_exists(sized_192) and file_exists(sized_512) {
+            if copy_file(sized_192, p192).is_ok() and copy_file(sized_512, p512).is_ok() {
+                return true;
+            }
+        }
         if copy_file(icon_src, p192).is_ok() and copy_file(icon_src, p512).is_ok() {
             return true;
         }

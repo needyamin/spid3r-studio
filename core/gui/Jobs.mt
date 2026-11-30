@@ -964,6 +964,22 @@ public fn discover_projects() -> list {
             }
         }
     }
+    // Showcase projects live one level down in examples/ (demo, LiveTV, ...).
+    // examples/ itself is skipped above so the SDK root scan stays cheap, so
+    // enumerate its children explicitly here.
+    let ex_ld = list_dir("examples");
+    if ex_ld.is_ok() {
+        for item in ex_ld.unwrap() {
+            let n = "examples/" + string(item);
+            if not is_dir(n) or seen.has(n) {
+                continue;
+            }
+            if file_exists(n + "/studio.json") {
+                found.push(n);
+                seen[n] = true;
+            }
+        }
+    }
     for custom in storage.get_list("custom_projects") {
         let cp = trim_slash(string(custom));
         if cp != "" and not seen.has(cp) and is_dir(cp) {
