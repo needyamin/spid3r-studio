@@ -404,7 +404,7 @@
     </ul>
     <div class="sidebar-meta">
       <div><strong>Targets:</strong> iOS, Android, Windows, macOS, Linux, Web/PWA</div>
-      <div><strong>Verification:</strong> 69 <code>.mt</code> files &bull; 6 Suites + Node JS Tests</div>
+      <div><strong>Verification:</strong> 71 <code>.mt</code> files &bull; 5 Suites + Node JS Tests</div>
     </div>
   </aside>
 
@@ -479,7 +479,7 @@
           <tr>
             <td><strong>2. <code>core/</code></strong></td>
             <td><code>cli/*.mt</code><br><code>gui/*</code> (MVC Control Panel)<br><code>tools/FlatKit.mt</code><br><code>tests/*.mt</code><br><code>Diagnostics.mt</code>, <code>Recovery.mt</code>, <code>Plugins.mt</code></td>
-            <td>Application engine, compiler driver subcommands (incl. <code>install</code> &amp; <code>toolchain</code>), lexer-aware multi-file bundler, paced iOS USB installer, automated failure recovery, structured diagnostics, MVC Control Panel GUI, and 5 verification suites.</td>
+            <td>Application engine, compiler driver subcommands (incl. <code>install</code>, <code>toolchain</code> &amp; iOS Apple ID auth), lexer-aware multi-file bundler, paced iOS USB installer, automated failure recovery, structured diagnostics, MVC Control Panel GUI, and 5 verification suites plus a Node JS client test.</td>
           </tr>
           <tr>
             <td><strong>3. <code>packages/</code></strong></td>
@@ -493,8 +493,8 @@
           </tr>
           <tr>
             <td><strong>5. <code>examples/</code></strong></td>
-            <td><code>demo/</code></td>
-            <td>Showcase applications. Your own apps are self-contained projects created in any folder via <code>studio new</code> and opened via the Control Panel's <strong>Open Project</strong>.</td>
+            <td><code>demo/</code><br><code>LiveTV/</code></td>
+            <td>Showcase applications. <code>LiveTV</code> is the 100% local-media IPTV showcase: zero external links, catalog generated from <code>assets/media/&lt;Category&gt;/</code> video files via <code>tools/gen_media_catalog.py</code> (each subfolder becomes a category; playback is fully offline). Your own apps are self-contained projects created in any folder via <code>studio new</code> and opened via the Control Panel's <strong>Open Project</strong>.</td>
           </tr>
         </tbody>
       </table>
@@ -507,9 +507,9 @@
       <p>The native desktop Control Panel is architected using strict <strong>Model–View–Controller (MVC)</strong> separation:</p>
       <p style="margin: 14px 0;"><img src="diagrams/mvc-control-panel.svg" alt="Spid3r Studio MVC Control Panel and Self-Healing Engine Diagram" style="width:100%;height:auto;border-radius:12px;display:block;"></p>
       <ul>
-        <li><strong>Models (<code>core/gui/models/StudioModel.mt</code> &amp; <code>core/gui/Toolchain.mt</code>):</strong> Encapsulate the 3-layer layout inventory, active project metadata, source file discovery, compiler diagnostics queue, notification history, vendor sync status, and 6-OS toolchain probes.</li>
-        <li><strong>Controllers (<code>core/gui/controllers/StudioController.mt</code> &amp; <code>core/gui/Jobs.mt</code>):</strong> Handle multi-kind project creation (UI App / CLI Service) in any folder plus <strong>Open Project</strong> from disk with recent-project registration, external editor handoff (<code>Open in VS Code</code>, <code>Open Folder</code>), 2-pass formatting, static compilation &amp; error analysis, 1-click Auto-Recovery, background job workers, live Web/PWA server management, project tests, and log exporting.</li>
-        <li><strong>Views (<code>core/gui/Shell.mt</code> &amp; <code>core/gui/pages/*.mt</code>):</strong> Minimal 3-tab Control Panel featuring the official <code>core/app_studio.svg</code> logo, 2 topbar actions (<strong>Run</strong>, <strong>Open in VS Code</strong>), and a collapsible bottom Output drawer:</li>
+        <li><strong>Models (<code>core/gui/models/StudioModel.mt</code> &amp; <code>core/gui/Toolchain.mt</code>):</strong> Encapsulate the 3-layer layout inventory, active project metadata, source file discovery, compiler diagnostics queue, notification history, vendor sync status, 6-OS toolchain probes, and xtool Apple ID auth state.</li>
+        <li><strong>Controllers (<code>core/gui/controllers/StudioController.mt</code> &amp; <code>core/gui/Jobs.mt</code>):</strong> Handle multi-kind project creation (UI App / CLI Service) in any folder plus <strong>Open Project</strong> from disk with recent-project registration, external editor handoff (<code>Open in VS Code</code>, <code>Open Folder</code>), 2-pass formatting, static compilation &amp; error analysis, 1-click Auto-Recovery, background job workers with live log repainting, iOS Apple ID re-auth actions, live Web/PWA server management, project tests, and log exporting.</li>
+        <li><strong>Views (<code>core/gui/Shell.mt</code> &amp; <code>core/gui/pages/*.mt</code>):</strong> Minimal 3-tab Control Panel (<code>Projects.mt</code>, <code>Platforms.mt</code>, <code>Doctor.mt</code>) featuring the official <code>core/app_studio.svg</code> logo, 2 topbar actions (<strong>Run</strong>, <strong>Open in VS Code</strong>), and a collapsible bottom Output drawer:</li>
       </ul>
 
       <div class="grid-3">
@@ -523,7 +523,7 @@
         </div>
         <div class="mini-card">
           <h4>3. Setup</h4>
-          <p>SDK readiness checklist with 1-click dependency installs, optional <code>Xcode.xip</code> setup, SDK home <code>toolchains/</code> shortcut, and Studio self-tests.</p>
+          <p>SDK readiness checklist with 1-click dependency installs, optional <code>Xcode.xip</code> setup, SDK home <code>toolchains/</code> shortcut, an Apple ID Signing block for iOS device installs (xtool auth status / re-sign in / logout), and Studio self-tests.</p>
         </div>
       </div>
     </section>
@@ -845,7 +845,7 @@ fn main() -> int {
             <td><strong>iOS Native (<code>.ipa</code> without a Mac)</strong></td>
             <td><code>spid3r run studio.mt ios run &lt;appdir&gt;</code></td>
             <td><code>&lt;appdir&gt;/build/ios/&lt;SwiftName&gt;/xtool/&lt;SwiftName&gt;.ipa</code></td>
-            <td>Generates a SwiftPM package with a custom <code>WKURLSchemeHandler</code> (<code>appstudio://app/</code>), compiles arm64 Darwin code via Swift + <code>xtool 1.24.0</code>, signs with your Apple ID, and installs over USB via <code>core/tools/ios_install_ipa.py</code> (16 KB paced chunks).</td>
+            <td>Generates a SwiftPM package with a custom <code>WKURLSchemeHandler</code> (<code>appstudio://app/</code>), compiles arm64 Darwin code via Swift + <code>xtool 1.24.0</code>, signs with your Apple ID (manage the session via <code>ios auth-status | auth | logout</code> — an expired token fails fast with a clear hint instead of hanging), and installs over USB via <code>core/tools/ios_install_ipa.py</code> (16 KB paced chunks).</td>
           </tr>
           <tr>
             <td><strong>Android Native (Gradle / APK)</strong></td>
@@ -896,6 +896,9 @@ spid3r run studio.mt build examples/demo --target ios
 spid3r run studio.mt ios install-tools
 spid3r run studio.mt ios sdk-install <path/to/Xcode_27.2.xip>
 spid3r run studio.mt ios status
+spid3r run studio.mt ios auth-status
+spid3r run studio.mt ios auth
+spid3r run studio.mt ios logout [--reset-2fa]
 spid3r run studio.mt ios devices
 spid3r run studio.mt ios run examples/demo
 spid3r run studio.mt ios launch examples/demo
