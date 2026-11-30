@@ -6,6 +6,8 @@
 
 <img width="1204" height="711" alt="appstudio" src="https://github.com/user-attachments/assets/87fa5431-b479-4e41-bdfe-fddb4a5dba0c" />
 
+<img width="1592" height="875" alt="screenshot-20261201-010816" src="https://github.com/user-attachments/assets/db2945fe-b93d-4843-8ef1-094af199c2db" />
+
 ---
 
 ## Platform Capability Matrix
