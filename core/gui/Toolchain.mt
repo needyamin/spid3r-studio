@@ -57,7 +57,9 @@ public fn evaluate_readiness(checks: list) -> map {
         }
     }
 
-    let and_keys = ["java", "gradle", "adb", "android_home"];
+    // Gradle is intentionally absent here: every generated Android project ships a
+    // pinned `gradlew` wrapper, so a system-wide install is never required.
+    let and_keys = ["java", "adb", "android_home"];
     let and_missing = 0;
     for k in and_keys {
         if not (by_id.has(k) and by_id[k] == true) {
@@ -94,7 +96,19 @@ public fn build_recommendations(checks: list) -> list {
     let recs = [];
     for c in checks {
         if type_of(c) == "map" and c.has("status") and string(c["status"]) != "ok" {
-            recs.push(c);
+            // An item with no action and no guidance is not actionable — surfacing it
+            // would only add noise (e.g. optional tools reported as informational).
+            let kind = if c.has("action_kind") {
+                string(c["action_kind"]) } else {
+                ""
+            };
+            let hint = if c.has("recommendation") {
+                string(c["recommendation"]).trim() } else {
+                ""
+            };
+            if kind != "none" or hint != "" {
+                recs.push(c);
+            }
         }
     }
     return recs;
@@ -118,6 +132,115 @@ fn cached_xtool_appimage() -> string {
         return p;
     }
     return jobs.join_dir(jobs.fw_root_abs(), "downloads/xtool/1.24.0/xtool.AppImage");
+}
+
+/// Shell expression that runs the managed xtool binary (inside WSL on Windows).
+/// Spaces are escaped with a backslash so the expression survives every quoting
+/// layer (cmd -> powershell -> bash) without nested quotes.
+/// Prefers the already-extracted AppRun (fast) over the AppImage (which pays the
+/// FUSE/extract cost on every call). Empty string means "xtool is not installed".
+fn xtool_bin_expr() -> string {
+    let dir = fs.join_dir(fs.toolchains_dir(), "xtool/1.24.0");
+    let apprun = fs.join_dir(dir, "squashfs-root/AppRun");
+    let bin = "";
+    let prefix = "";
+    if file_exists(apprun) {
+        bin = apprun;
+    } else {
+        let img = cached_xtool_appimage();
+        if not file_exists(img) {
+            return "";
+        }
+        bin = img;
+        // `env` rather than a bare `VAR=value` prefix: the call sites wrap this
+        // in `timeout N ...`, and `timeout VAR=value prog` tries to exec a
+        // program literally named "VAR=value" ("failed to run command"). With
+        // `env` the assignment lands on the command that timeout actually runs.
+        prefix = "env APPIMAGE_EXTRACT_AND_RUN=1 ";
+    }
+    let p = if fs.is_windows() {
+        jobs.win_to_wsl(bin)
+    } else {
+        bin
+    };
+    return prefix + p.replace(" ", "\\ ");
+}
+
+fn find_labeled(output: string, prefix: string) -> string {
+    for row in string(output).split("\n") {
+        let t = string(row).replace("\r", "").trim();
+        if t.starts_with(prefix) {
+            return t.slice(prefix.len(), t.len()).trim();
+        }
+    }
+    return "";
+}
+
+/// `xtool auth status` is a local keyring/file read — no network — so it is the
+/// authoritative answer to "is my Apple ID session still there?". An expired
+/// token still prints "Logged in.", so the expiry string is surfaced too: that
+/// is the usual reason a build stalls waiting for credentials.
+public fn xtool_auth_status_sync() -> map {
+    let bin = xtool_bin_expr();
+    if bin == "" {
+        return {
+            "ok": false,
+            "state": "missing",
+            "user": "",
+            "team": "",
+            "expiry": "",
+            "raw": "xtool AppImage not installed"
+        };
+    }
+    let m = jobs.run_wsl_bash("timeout 25 " + bin + " auth status 2>&1 || true");
+    let raw = (string(m["stdout"]) + "\n" + string(m["stderr"])).trim();
+    let low = raw.lower();
+    let signed_in = low.contains("logged in") and not low.contains("logged out");
+    let st = "unknown";
+    if signed_in {
+        st = "signed-in";
+    } elif low.contains("logged out") {
+        st = "signed-out";
+    }
+    return {
+        "ok": signed_in,
+        "state": st,
+        "user": find_labeled(raw, "- Apple ID:"),
+        "team": find_labeled(raw, "- Team ID:"),
+        "expiry": find_labeled(raw, "- Token expiry:"),
+        "raw": raw
+    };
+}
+
+fn xtool_auth_detail(auth: map) -> string {
+    if string(auth["state"]) == "missing" {
+        return "xtool AppImage not installed yet";
+    }
+    if auth["ok"] == true {
+        let u = string(auth["user"]);
+        let t = string(auth["team"]);
+        let e = string(auth["expiry"]);
+        let d = if u != "" {
+            "Signed in as " + u
+        } else {
+            "Signed in"
+        };
+        if t != "" {
+            d += " · team " + t;
+        }
+        if e != "" {
+            d += " · token expires " + e;
+        }
+        return d;
+    }
+    if string(auth["state"]) == "signed-out" {
+        return "Logged out — xtool will ask for Apple ID + 2FA and stall non-interactive builds";
+    }
+    let raw = string(auth["raw"]).trim();
+    if raw != "" {
+        return "Could not read the xtool session — " + jobs.first_line(raw);
+    }
+    return "Could not read the xtool session (probe returned no output)";
 }
 
 fn detect_xcode_xip() -> string {
@@ -297,21 +420,43 @@ public fn scan_environment() -> list {
                 )
             );
         } else {
-            checks.push(
-                make_check(
-                    "wsl2",
-                    "WSL2 Ubuntu",
-                    "iOS",
-                    "missing",
-                    "Not installed",
-                    "iOS native .ipa",
-                    "Install WSL2 Ubuntu so xtool & Swift can compile iOS apps on Windows.",
-                    "terminal",
-                    "Install WSL2",
-                    "wsl --install -d Ubuntu",
-                    "wsl --install -d Ubuntu"
-                )
-            );
+            // `wsl -e true` also fails when WSL is installed but has no distro yet.
+            // Distinguish the two so we never tell an existing install to reinstall.
+            let ws = jobs.run_exec("wsl", ["--status"], null);
+            let wsl_present = int(ws["code"]) == 0;
+            if wsl_present {
+                checks.push(
+                    make_check(
+                        "wsl2",
+                        "WSL2 Ubuntu",
+                        "iOS",
+                        "missing",
+                        "WSL present — no Ubuntu distro",
+                        "iOS native .ipa",
+                        "WSL is installed but no Linux distro is registered. Install Ubuntu once.",
+                        "terminal",
+                        "Install Ubuntu",
+                        "wsl --install -d Ubuntu",
+                        "wsl --install -d Ubuntu"
+                    )
+                );
+            } else {
+                checks.push(
+                    make_check(
+                        "wsl2",
+                        "WSL2 Ubuntu",
+                        "iOS",
+                        "missing",
+                        "Not installed",
+                        "iOS native .ipa",
+                        "Install WSL2 Ubuntu so xtool & Swift can compile iOS apps on Windows.",
+                        "terminal",
+                        "Install WSL2",
+                        "wsl --install -d Ubuntu",
+                        "wsl --install -d Ubuntu"
+                    )
+                );
+            }
         }
     }
 
@@ -673,11 +818,67 @@ public fn scan_environment() -> list {
         );
     }
 
+    // The profile marker above only proves a file exists. Ask xtool itself so an
+    // expired / revoked Apple ID session shows up here instead of surfacing as a
+    // build that hangs on an invisible credential prompt.
+    let auth = xtool_auth_status_sync();
+    state.set("xtool_auth", auth);
+    if auth["state"] == "missing" {
+        checks.push(
+            make_check(
+                "xtool_auth",
+                "xtool Apple ID Session",
+                "iOS",
+                "action",
+                "xtool not installed",
+                "Codesigning & device registration",
+                "Install xtool 1.24.0 first, then sign in with your Apple ID.",
+                "install",
+                "Install xtool 1.24.0",
+                "install_xtool",
+                "xtool auth status"
+            )
+        );
+    } elif auth["ok"] == true {
+        checks.push(
+            make_check(
+                "xtool_auth",
+                "xtool Apple ID Session",
+                "iOS",
+                "ok",
+                xtool_auth_detail(auth),
+                "Codesigning & device registration",
+                "xtool can sign and register this iPhone with your team.",
+                "terminal",
+                "Auth status",
+                "xtool_auth_status",
+                "xtool auth status"
+            )
+        );
+    } else {
+        checks.push(
+            make_check(
+                "xtool_auth",
+                "xtool Apple ID Session",
+                "iOS",
+                "action",
+                xtool_auth_detail(auth),
+                "Codesigning & device registration",
+                "Re-authenticate: xtool auth login asks for Apple ID, password, 2FA, then your team.",
+                "terminal",
+                "Re-sign in",
+                "reauth_apple_id",
+                "xtool auth login"
+            )
+        );
+    }
+
     let ios_udid = find_kv(wsl_probe, "IDEVICE");
     state.set("ios_udid", ios_udid);
     state.set("ios_busid", apple_busid);
     state.set("ios_usb_state", apple_usb_state);
     state.set("usbmuxd_running", msock == "running");
+    state.set("ios_wsl_sees", ios_udid != "");
 
     if ios_udid != "" {
         checks.push(
@@ -688,7 +889,7 @@ public fn scan_environment() -> list {
                 "ok",
                 "UDID: " + ios_udid,
                 "Direct .ipa install",
-                "iPhone ready for deployment.",
+                "iPhone visible to WSL and ready for deployment.",
                 "none",
                 "",
                 "",
@@ -705,11 +906,46 @@ public fn scan_environment() -> list {
                     "action",
                     "Shared — ready to attach to WSL2",
                     "Direct .ipa install",
-                    "Click Attach USB to connect BUSID " + apple_busid + " to WSL2 and start usbmuxd.",
+                    "Click Attach iPhone USB to connect BUSID " + apple_busid + " to WSL2 and start usbmuxd.",
                     "install",
                     "Attach iPhone USB",
                     "attach_usb_ios",
                     "usbipd attach --wsl --busid " + apple_busid
+                )
+            );
+        } elif apple_usb_state == "Not shared" {
+            checks.push(
+                make_check(
+                    "ios_device",
+                    "iPhone USB (" + apple_busid + ")",
+                    "Devices",
+                    "action",
+                    "Windows connected (Not shared)",
+                    "Direct .ipa install",
+                    "One-time step: bind BUSID " + apple_busid + " in an Admin PowerShell so usbipd can share it with WSL2.",
+                    "terminal",
+                    "Bind BUSID (Admin)",
+                    "open_admin_usbipd",
+                    "usbipd bind --busid " + apple_busid + " --force && usbipd attach --wsl --busid " + apple_busid
+                )
+            );
+        } elif msock == "running" {
+            // Windows reports the device as attached and usbmuxd is up, yet WSL still
+            // lists no UDID: the daemon started before the device was enumerated.
+            // Rebinding from an Admin shell cannot fix this — restarting usbmuxd can.
+            checks.push(
+                make_check(
+                    "ios_device",
+                    "iPhone USB (" + apple_busid + ")",
+                    "Devices",
+                    "action",
+                    "Attached but invisible to WSL",
+                    "Direct .ipa install",
+                    "usbipd says Attached but usbmuxd lists no device. One click: restart usbmuxd, then pair (unlock the iPhone and tap Trust).",
+                    "install",
+                    "Fix Visibility (restart usbmuxd)",
+                    "attach_usb_ios",
+                    "wsl -u root pkill -x usbmuxd; wsl -u root usbmuxd; idevicepair pair"
                 )
             );
         } else {
@@ -721,11 +957,11 @@ public fn scan_environment() -> list {
                     "action",
                     "Windows connected (" + apple_usb_state + ")",
                     "Direct .ipa install",
-                    "Bind BUSID " + apple_busid + " once in an Admin PowerShell, then Attach to WSL2.",
-                    "terminal",
-                    "Bind BUSID (Admin)",
-                    "open_admin_usbipd",
-                    "usbipd bind --busid " + apple_busid + " --force && usbipd attach --wsl --busid " + apple_busid
+                    "usbmuxd is not running in WSL. One click: start it and pair the device.",
+                    "install",
+                    "Start usbmuxd & Pair",
+                    "attach_usb_ios",
+                    "wsl -u root usbmuxd && idevicepair pair"
                 )
             );
         }
@@ -790,46 +1026,33 @@ public fn scan_environment() -> list {
         );
     }
 
+    // Gradle is never a hard requirement: every generated Android project ships the
+    // pinned `gradlew` wrapper, so this check is informational only. It is reported
+    // as "ok" with `action_kind: none` so it never shows an Install button and never
+    // counts toward `android_missing`.
     let has_gradle = not win or where_out.contains("gradle");
-    let gr = {
-        "code": 1, "stdout": "", "stderr": ""
-    };
+    let gradle_detail = "Optional — provided by gradlew";
     if has_gradle {
-        gr = jobs.run_exec("gradle", ["--version"], null);
+        let gr = jobs.run_exec("gradle", ["--version"], null);
+        if int(gr["code"]) == 0 {
+            gradle_detail = jobs.first_line(string(gr["stdout"]));
+        }
     }
-    if int(gr["code"]) == 0 {
-        checks.push(
-            make_check(
-                "gradle",
-                "Gradle Build Tool",
-                "Android",
-                "ok",
-                jobs.first_line(string(gr["stdout"])),
-                "Android Gradle APK",
-                "Gradle ready.",
-                "none",
-                "",
-                "",
-                ""
-            )
-        );
-    } else {
-        checks.push(
-            make_check(
-                "gradle",
-                "Gradle Build Tool",
-                "Android",
-                "missing",
-                "Not installed",
-                "Android Gradle APK",
-                "Install Gradle (or use Android Studio) to run assembleDebug from CLI/GUI.",
-                "install",
-                "Install Gradle",
-                "install_gradle",
-                "winget install --exact Gradle.Gradle"
-            )
-        );
-    }
+    checks.push(
+        make_check(
+            "gradle",
+            "Gradle Build Tool",
+            "Android",
+            "ok",
+            gradle_detail,
+            "Android Gradle APK",
+            "",
+            "none",
+            "",
+            "",
+            ""
+        )
+    );
 
     let has_adb = not win or where_out.contains("adb");
     let adbr = {
@@ -941,9 +1164,24 @@ public fn run_tool_action(action_id: string, extra_arg: string = "") {
         state.set("toast_msg", "Opened download page in browser");
         return;
     }
-    if action_id == "open_apple_auth" {
-        let cmd = "wsl -e bash -lc 'APPIMAGE_EXTRACT_AND_RUN=1 " + jobs.win_to_wsl(cached_xtool_appimage()) + " auth'";
-        jobs.open_terminal("AppStudio Apple ID Auth", cmd);
+    if action_id == "open_apple_auth" or action_id == "reauth_apple_id" {
+        reauth_apple_id();
+        return;
+    }
+    if action_id == "xtool_setup" {
+        xtool_setup_flow();
+        return;
+    }
+    if action_id == "xtool_auth_status" {
+        xtool_auth_status();
+        return;
+    }
+    if action_id == "xtool_logout" {
+        xtool_logout();
+        return;
+    }
+    if action_id == "xtool_devices" {
+        xtool_devices();
         return;
     }
     if action_id == "open_admin_usbipd" {
@@ -1034,19 +1272,6 @@ public fn run_tool_action(action_id: string, extra_arg: string = "") {
             );
             jobs.append_exec_logs(m);
             ok = int(m["code"]) == 0;
-        } elif action_id == "install_gradle" {
-            let m = jobs.run_exec(
-                "winget",
-                ["install",
-                "--exact",
-                "--id",
-                "Gradle.Gradle",
-                "--accept-package-agreements",
-                "--accept-source-agreements"],
-                null
-            );
-            jobs.append_exec_logs(m);
-            ok = int(m["code"]) == 0;
         } elif action_id == "install_adb" {
             let m = jobs.run_exec(
                 "winget",
@@ -1061,31 +1286,540 @@ public fn run_tool_action(action_id: string, extra_arg: string = "") {
             jobs.append_exec_logs(m);
             ok = int(m["code"]) == 0;
         } elif action_id == "attach_usb_ios" {
-            let bid = string(state.get_or("ios_busid", ""));
-            if bid == "" {
-                jobs.append_log("error: no Apple USB device detected. Plug iPhone in via USB.");
-                return false;
-            }
-            jobs.run_exec(
-                "wsl",
-                ["-u",
-                "root",
-                "bash",
-                "-lc",
-                "test -S /var/run/usbmuxd || (usbmuxd && sleep 1)"],
-                null
-            );
-            let uip_exe = "C:/Program Files/usbipd-win/usbipd.exe";
-            let cmd_u = if file_exists(uip_exe) {
-                uip_exe
-            } else {
-                "usbipd"
-            };
-            let m = jobs.run_exec(cmd_u, ["attach", "--wsl", "--busid", bid], null);
-            jobs.append_exec_logs(m);
-            ok = int(m["code"]) == 0;
+            ok = ios_attach_sync();
         }
         scan_environment();
         return ok;
     });
+}
+
+// ---------------------------------------------------------------------------
+// One-click iPhone USB operations, callable from the Setup page and from
+// run_tool_action. Each public fn is a thin async wrapper; the *_sync workers
+// do the work and log into the console drawer.
+// ---------------------------------------------------------------------------
+
+/// Restart usbmuxd so it re-enumerates the USB bus. It routinely starts before
+/// the device is attached and then never sees it, which is the usual cause of
+/// `LockdownClient.Error.muxError`.
+fn ios_usbmuxd_restart_sync() {
+    // `killall` is not installed in the WSL distro, so the old daemon survived and
+    // the new one refused to start ("Another instance is already running").
+    jobs.run_exec(
+        "wsl",
+        ["-u",
+        "root",
+        "-e",
+        "bash",
+        "-c",
+        "pkill -x usbmuxd; sleep 1; pkill -KILL -x usbmuxd; rm -f /var/run/usbmuxd /var/run/usbmuxd.pid; setsid usbmuxd > /dev/null 2>&1 < /dev/null; sleep 1; true"],
+        null
+    );
+    sleep_ms(1600);
+}
+
+/// Raise the phone's "Trust This Computer?" prompt and WAIT for the user to
+/// accept it. The dialog only appears while the iPhone is unlocked, and a
+/// single `idevicepair pair` gives up in about two seconds — far faster than a
+/// human can unlock a phone — so this retries for up to ~90 seconds, logging
+/// progress so the job never looks stuck. Returns false when pairing is still
+/// refused after the wait.
+fn ios_pair_sync() -> bool {
+    jobs.need_user(
+        "Unlock your iPhone and tap Trust",
+        "Unlock the iPhone screen. When \"Trust This Computer?\" appears, tap Trust and enter your passcode. Waiting up to 90 seconds...",
+        "",
+        ""
+    );
+    let ok = ios_pair_sync_inner();
+    jobs.clear_need_user();
+    return ok;
+}
+
+fn ios_pair_sync_inner() -> bool {
+    jobs.append_log(
+        "now: UNLOCK the iPhone and watch its screen for \"Trust This Computer?\" — tap Trust, then enter the passcode."
+    );
+    let tries = 24;
+    let i = 1;
+    let first_err = true;
+    while i <= tries {
+        let p = jobs.run_wsl_bash("timeout 15 idevicepair pair 2>&1 || true");
+        let out = string(p["stdout"]) + " " + string(p["stderr"]);
+        let low = out.lower();
+        if low.contains("paired with device") {
+            jobs.append_log("ok: paired with the iPhone. You can install apps now.");
+            state.set("toast_msg", "iPhone paired — press Install on iPhone");
+            return true;
+        }
+        if low.contains("already paired") {
+            jobs.append_log("ok: the iPhone is already paired with this computer.");
+            state.set("toast_msg", "iPhone already paired");
+            return true;
+        }
+        if low.contains("no device found") or low.contains("no device attached") {
+            jobs.append_log(
+                "error: the phone disappeared from WSL mid-pair — press Attach iPhone USB again."
+            );
+            return false;
+        }
+        if first_err and out.trim() != "" {
+            jobs.append_log(jobs.first_line(out.replace("\n", " ")));
+            first_err = false;
+        }
+        if i == 1 {
+            jobs.append_log(
+                "waiting for you to tap Trust on the iPhone... (unlock the screen first)"
+            );
+        } else {
+            jobs.append_log(
+                "still waiting for Trust... attempt " + string(i) + "/" + string(tries)
+            );
+        }
+        sleep_ms(3500);
+        i += 1;
+    }
+    jobs.append_log(
+        "error: pairing was not confirmed. If no dialog appeared, unplug the cable, unlock the"
+        + " iPhone, plug it back in and press Pair / Trust iPhone again."
+    );
+    return false;
+}
+
+/// True when usbmuxd inside WSL currently lists at least one device.
+fn ios_wsl_sees_sync() -> bool {
+    let v = jobs.run_wsl_bash("timeout 8 idevice_id -l 2>/dev/null || true");
+    jobs.append_exec_logs(v);
+    return string(v["stdout"]).trim() != "";
+}
+
+/// usbipd attach -> restart usbmuxd -> ask the phone to pair.
+fn ios_attach_sync() -> bool {
+    let bid = string(state.get_or("ios_busid", ""));
+    if bid == "" {
+        jobs.append_log("error: no Apple USB device detected. Plug iPhone in via USB, then Rescan.");
+        jobs.need_user(
+            "Connect your iPhone",
+            "Plug the iPhone into this computer with a USB cable and unlock it, then press Retry.",
+            "Retry",
+            "retry"
+        );
+        return false;
+    }
+    jobs.run_exec(
+        "wsl",
+        ["-u",
+        "root",
+        "bash",
+        "-lc",
+        "test -S /var/run/usbmuxd || (usbmuxd && sleep 1)"],
+        null
+    );
+    let uip_exe = "C:/Program Files/usbipd-win/usbipd.exe";
+    let cmd_u = if file_exists(uip_exe) {
+        uip_exe
+    } else {
+        "usbipd"
+    };
+    let m = jobs.run_exec(cmd_u, ["attach", "--wsl", "--busid", bid], null);
+    jobs.append_exec_logs(m);
+    let attach_out = (string(m["stdout"]) + " " + string(m["stderr"])).lower();
+    // usbipd fails with "already attached" when the phone is handed to WSL
+    // already — that is the state we want, so treat it as success.
+    if int(m["code"]) != 0 and not attach_out.contains("already attached") {
+        jobs.append_log(
+            "error: usbipd attach failed — if `usbipd list` shows the phone as \"Not shared\","
+            + " run the Bind BUSID (Admin) step once, then press Attach again."
+        );
+        jobs.need_user(
+            "One-time admin approval needed",
+            "Windows must share the iPhone USB port with WSL. Press Approve, then click Yes on the Windows admin prompt. This is needed only once.",
+            "Approve (Admin)",
+            "bind"
+        );
+        return false;
+    }
+    ios_usbmuxd_restart_sync();
+    let seen = ios_wsl_sees_sync();
+    if not seen {
+        jobs.append_log(
+            "error: WSL still cannot see the iPhone after attaching. Unplug and replug the"
+            + " USB cable, then press Attach iPhone USB again."
+        );
+        return false;
+    }
+    return ios_pair_sync();
+}
+
+/// Fast pairing check: `idevicepair validate` succeeds only when the phone is
+/// paired AND trusted. A few seconds, no prompts — use it before offering pair.
+/// (Output is flushed to the console for transparency.)
+fn ios_pair_validated_sync() -> bool {
+    let v = jobs.run_wsl_bash("timeout 15 idevicepair validate 2>&1");
+    jobs.append_exec_logs(v);
+    return int(v["code"]) == 0;
+}
+
+/// Live preflight run by the Install on iPhone button, BEFORE the CLI is
+/// spawned, so every step streams into the console drawer as it happens
+/// (the CLI path captures its output and only shows it at the end, which reads
+/// as "stuck"). True when the phone is visible and trusted.
+public fn ensure_ios_device_live() -> bool {
+    jobs.append_log("checking the device chain (usbipd -> usbmuxd -> phone)...");
+    // Every probe is wrapped in `timeout` so a wedged WSL session can never
+    // stall the job silently — it fails visibly within seconds instead.
+    let mux = jobs.run_wsl_bash(
+        "timeout 8 sh -c 'test -S /var/run/usbmuxd && echo running || echo stopped' 2>&1 || echo probe-failed"
+    );
+    let mux_state = jobs.first_line(string(mux["stdout"]) + "\n" + string(mux["stderr"]));
+    jobs.append_log("usbmuxd: " + mux_state);
+    if mux_state != "running" {
+        jobs.append_log("starting usbmuxd...");
+        jobs.run_exec("wsl", ["-u", "root", "usbmuxd"], null);
+        sleep_ms(1500);
+    }
+    if mux_state != "running" {
+        jobs.append_log("starting usbmuxd...");
+        jobs.run_exec("wsl", ["-u", "root", "usbmuxd"], null);
+        sleep_ms(1500);
+    }
+    let seen = ios_wsl_sees_sync();
+    if not seen {
+        // The attachment silently drops when the WSL VM idles out — re-attach.
+        let bid = string(state.get_or("ios_busid", ""));
+        if bid == "" {
+            jobs.append_log("error: no iPhone on USB — plug it in, then Rescan.");
+            return false;
+        }
+        let uip_exe = "C:/Program Files/usbipd-win/usbipd.exe";
+        let cmd_u = if file_exists(uip_exe) {
+            uip_exe
+        } else {
+            "usbipd"
+        };
+        jobs.append_log("device dropped from WSL — re-attaching bus " + bid + "...");
+        let m = jobs.run_exec(cmd_u, ["attach", "--wsl", "--busid", bid], null);
+        jobs.append_exec_logs(m);
+        ios_usbmuxd_restart_sync();
+        seen = ios_wsl_sees_sync();
+        if not seen {
+            jobs.append_log(
+                "error: WSL still cannot see the iPhone — replug the USB cable, then press Attach iPhone USB."
+            );
+            return false;
+        }
+    }
+    // Seen is not enough: a stale usbmuxd lists the phone but cannot open lockdownd
+    // (Mux error -8 / LockdownClient.Error.muxError). Probe it and restart if needed.
+    let probe = jobs.run_wsl_bash("timeout 20 ideviceinfo -k ProductVersion 2>&1");
+    if int(probe["code"]) != 0 or string(probe["stdout"]).contains("ERROR") {
+        jobs.append_log("lockdownd unreachable (stale usbmuxd) — restarting usbmuxd...");
+        ios_usbmuxd_restart_sync();
+        probe = jobs.run_wsl_bash("timeout 20 ideviceinfo -k ProductVersion 2>&1");
+        if int(probe["code"]) != 0 or string(probe["stdout"]).contains("ERROR") {
+            jobs.append_log(
+                "error: iPhone still unreachable — unlock it, replug, then press Attach iPhone USB."
+            );
+            return false;
+        }
+    }
+    jobs.append_log(
+        "ok: the iPhone is visible to WSL (iOS " + string(probe["stdout"]).trim() + ")."
+    );
+    if ios_pair_validated_sync() {
+        jobs.append_log("ok: pairing validated — starting the build & install.");
+        return true;
+    }
+    return ios_pair_sync();
+}
+
+/// GUI action: full one-click attach + visibility check + pair.
+public fn attach_ios_usb() {
+    jobs.run_async("Attach iPhone USB to WSL2", () => {
+        let ok = ios_attach_sync();
+        scan_environment();
+        return ok;
+    });
+}
+
+/// GUI action: ask the phone to pair so the Trust prompt appears on screen.
+public fn pair_ios_device() {
+    jobs.run_async("Pair / Trust iPhone", () => {
+        let ok = ios_pair_sync();
+        scan_environment();
+        return ok;
+    });
+}
+
+/// GUI action: restart usbmuxd and report whether WSL can see the phone.
+public fn restart_ios_usbmuxd() {
+    jobs.run_async("Restart usbmuxd & re-scan USB", () => {
+        ios_usbmuxd_restart_sync();
+        let seen = ios_wsl_sees_sync();
+        if seen {
+            jobs.append_log("ok: WSL now sees the iPhone.");
+        } else {
+            jobs.append_log(
+                "error: WSL still cannot see the iPhone — replug the USB cable, then press Attach iPhone USB."
+            );
+        }
+        scan_environment();
+        return seen;
+    });
+}
+
+/// GUI action: keep the iPhone attached across WSL VM restarts by running
+/// usbipd's auto-attach watcher in a persistent terminal window.
+public fn auto_attach_ios_usb() {
+    let bid = string(state.get_or("ios_busid", ""));
+    if bid == "" {
+        jobs.append_log("error: no Apple USB device detected — plug the iPhone in, then Rescan.");
+        return;
+    }
+    let ps = "& '$env:ProgramFiles\\usbipd-win\\usbipd.exe' attach --wsl --busid "
+    + bid + " --auto-attach";
+    jobs.open_terminal("AppStudio iPhone Auto-Attach (keep this window open)", ps);
+    jobs.append_log(
+        "info: auto-attach keeps the phone connected to WSL even after the WSL VM idles out."
+        + " Keep that window open while installing."
+    );
+    state.set("toast_msg", "Auto-attach started in a terminal window");
+}
+
+/// GUI action: report the full device chain (usbipd -> usbmuxd -> pairing).
+public fn check_ios_device() {
+    jobs.run_async("Check iPhone USB chain", () => {
+        let bid = string(state.get_or("ios_busid", ""));
+        let usb_state = string(state.get_or("ios_usb_state", ""));
+        jobs.append_log("usbipd: busid=" + bid + " state=" + usb_state);
+        let mux = jobs.run_wsl_bash(
+            "test -S /var/run/usbmuxd && echo 'usbmuxd socket: running' || echo 'usbmuxd socket: stopped'"
+        );
+        jobs.append_log(
+            jobs.first_line(string(mux["stdout"]) + "\n" + string(mux["stderr"]))
+        );
+        let seen = ios_wsl_sees_sync();
+        if seen {
+            jobs.append_log("idevice_id: iPhone visible to WSL");
+        } else {
+            jobs.append_log("idevice_id: no device visible to WSL");
+        }
+        let val = jobs.run_wsl_bash("idevicepair validate 2>&1 || true");
+        let vtxt = jobs.first_line(string(val["stdout"]) + "\n" + string(val["stderr"]));
+        if vtxt == "" {
+            jobs.append_log("idevicepair validate: (no output)");
+        } else {
+            jobs.append_log("idevicepair validate: " + vtxt);
+        }
+        if seen and vtxt.lower().contains("validate") and not vtxt.lower().contains("success")
+        and not vtxt.lower().contains("paired") {
+            jobs.append_log(
+                "next: unlock the iPhone and tap \"Trust\", then press Pair / Trust iPhone."
+            );
+        }
+        return seen;
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Apple ID / xtool authentication actions
+//
+// `xtool auth` (login), `xtool auth login` and `xtool setup` are interactive:
+// they read Apple ID, password, the 2FA code and the team choice from stdin.
+// Spawned with a captured pipe and no TTY they print nothing and wait forever,
+// which is exactly what a stalled "Install on iPhone" run looks like. So the
+// interactive ones get a real terminal window; only the non-interactive ones
+// (status / logout / devices) run inside the captured job console.
+// ---------------------------------------------------------------------------
+
+fn xtool_terminal(title: string, x_args: string, hint: string) {
+    let bin = xtool_bin_expr();
+    if bin == "" {
+        jobs.append_log("error: xtool is not installed yet — press Install xtool 1.24.0 first.");
+        state.set("toast_msg", "Install xtool first");
+        return;
+    }
+    jobs.open_terminal(title, "wsl -e bash -lc '" + bin + " " + x_args + "'");
+    jobs.append_log("info: " + hint);
+    state.set("toast_msg", "Opened terminal — finish the Apple ID login there");
+}
+
+/// GUI action: re-run the Apple ID login so a fresh token + team are cached.
+/// `xtool auth login` discards the previous token first, so it always re-prompts
+/// (plain `xtool auth` would just print "Logged in." for a stale token).
+public fn reauth_apple_id() {
+    xtool_terminal(
+        "AppStudio Apple ID Re-Auth",
+        "auth login",
+        "complete the prompts in the terminal: Apple ID -> password -> 2FA code -> pick the"
+        + " team that owns this iPhone, then press Rescan."
+    );
+}
+
+/// GUI action: full `xtool setup` (login + Darwin SDK from Xcode.xip) in a terminal.
+public fn xtool_setup_flow() {
+    xtool_terminal(
+        "AppStudio xtool Setup",
+        "setup",
+        "xtool setup walks through the Apple ID login and the Xcode.xip Darwin SDK in one pass."
+    );
+}
+
+/// GUI action: print the cached Apple ID session (account, team, token expiry).
+public fn xtool_auth_status() {
+    jobs.run_async("xtool auth status", () => {
+        let auth = xtool_auth_status_sync();
+        jobs.append_log("xtool auth: " + xtool_auth_detail(auth));
+        let raw = string(auth["raw"]).trim();
+        if raw != "" {
+            jobs.append_log(raw);
+        }
+        state.set("xtool_auth", auth);
+        if auth["ok"] != true {
+            jobs.append_log(
+                "next: press Re-sign in Apple ID — an expired token still reports \"Logged in.\","
+                + " so compare the token expiry above with today's date."
+            );
+        }
+        return true;
+    });
+}
+
+/// GUI action: sign out of Apple Developer Services (non-interactive).
+public fn xtool_logout() {
+    jobs.run_async("xtool auth logout", () => {
+        let bin = xtool_bin_expr();
+        if bin == "" {
+            jobs.append_log("error: xtool is not installed yet.");
+            return false;
+        }
+        let m = jobs.run_wsl_bash("timeout 45 " + bin + " auth logout 2>&1 || true");
+        jobs.append_exec_logs(m);
+        jobs.append_log(
+            "signed out — press Re-sign in Apple ID to log back in."
+            + " If login keeps failing, run this in a terminal: xtool auth logout --reset-2fa"
+        );
+        scan_environment();
+        return true;
+    });
+}
+
+/// GUI action: `xtool devices` — what xtool itself can see over usbmuxd.
+public fn xtool_devices() {
+    jobs.run_async("xtool devices", () => {
+        let bin = xtool_bin_expr();
+        if bin == "" {
+            jobs.append_log("error: xtool is not installed yet.");
+            return false;
+        }
+        let m = jobs.run_wsl_bash("timeout 45 " + bin + " devices 2>&1 || true");
+        jobs.append_exec_logs(m);
+        return true;
+    });
+}
+
+/// ONE-CLICK: detect → attach USB → restart usbmuxd → pair/trust → Apple ID check →
+/// build + sign + install, retrying the whole device chain once on failure.
+public fn auto_install_iphone(appdir: string) {
+    state.set("need_appdir", appdir);
+    jobs.clear_need_user();
+    jobs.run_async("One-Click Install on iPhone: " + appdir, () => {
+        jobs.append_log("[1/5] scanning USB devices...");
+        scan_environment();
+        let attempt = 1;
+        while attempt <= 2 {
+            if attempt == 2 {
+                jobs.append_log(
+                    "retrying: rebuilding the device chain (usbmuxd restart + re-attach)..."
+                );
+                scan_environment();
+            }
+            jobs.append_log("[2/5] attaching the iPhone to WSL...");
+            let attached = ios_attach_sync();
+            if not attached {
+                if attempt == 2 {
+                    return false;
+                }
+                attempt += 1;
+                continue;
+            }
+            jobs.append_log("[3/5] checking the device chain & trust...");
+            if not ensure_ios_device_live() {
+                if attempt == 2 {
+                    return false;
+                }
+                attempt += 1;
+                continue;
+            }
+            jobs.append_log("[4/5] checking the Apple ID session...");
+            let auth = xtool_auth_status_sync();
+            state.set("xtool_auth", auth);
+            if string(auth["state"]) == "signed-out" {
+                jobs.append_log("xtool auth: " + xtool_auth_detail(auth));
+                jobs.append_log(
+                    "Apple ID login needed — opening a terminal. Finish the login there, then press One-Click Install again."
+                );
+                reauth_apple_id();
+                return false;
+            }
+            jobs.append_log("[5/5] building, signing & installing...");
+            let m = jobs.run_studio_cli_streamed(["ios", "run", appdir]);
+            jobs.append_exec_logs(m);
+            state.set("proj_info", jobs.project_info(appdir));
+            if int(m["code"]) == 0 {
+                jobs.append_log("DONE: app installed on the iPhone. Open it from the home screen.");
+                jobs.need_user(
+                    "Installed on your iPhone",
+                    "Open the app from the home screen. If iOS says Untrusted Developer: Settings > General > VPN & Device Management > trust your Apple ID.",
+                    "",
+                    ""
+                );
+                return true;
+            }
+            if attempt == 2 {
+                jobs.need_user(
+                    "Install failed",
+                    "Keep the iPhone unlocked and connected. See the console for details, then press Retry.",
+                    "Retry",
+                    "retry"
+                );
+                return false;
+            }
+            attempt += 1;
+        }
+        return false;
+    });
+}
+
+/// Elevated (UAC) one-time `usbipd bind` + attach for the detected iPhone.
+public fn bind_ios_admin() {
+    let bid = string(state.get_or("ios_busid", ""));
+    if bid == "" {
+        jobs.need_user(
+            "Connect your iPhone",
+            "Plug the iPhone in with a USB cable, then press Retry.",
+            "Retry",
+            "retry"
+        );
+        return;
+    }
+    let inner = "& ''C:\\Program Files\\usbipd-win\\usbipd.exe'' bind --busid " + bid + " --force; & ''C:\\Program Files\\usbipd-win\\usbipd.exe'' attach --wsl --busid " + bid;
+    jobs.append_log(">>> Requesting admin approval for USB sharing (accept the Windows prompt)...");
+    spawn fn() {
+        let m = jobs.run_exec(
+            "powershell",
+            ["-NoProfile",
+            "-Command",
+            "Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-Command','" + inner + "'"],
+            null
+        );
+        jobs.append_exec_logs(m);
+        jobs.append_log("<<< Admin step finished. Press One-Click Install again.");
+        jobs.need_user(
+            "Admin step finished",
+            "Press Retry to continue the iPhone install.",
+            "Retry",
+            "retry"
+        );
+    };
 }

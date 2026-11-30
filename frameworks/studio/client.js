@@ -680,6 +680,42 @@
 
   window.__studioDeepLink = dispatchDeepLink;
 
+  // Execute runtime-injected script (Bridge.eval on web/WASM). The mobile CSP
+  // forbids 'unsafe-eval' and enforces Trusted Types, so the code is wrapped in
+  // a Blob URL and injected as a same-origin <script>, with src routed through
+  // the 'appstudio' TrustedScriptURL policy.
+  var injectedScriptSeq = 0;
+
+  function runInjectedScript(code) {
+    var body = String(code || '');
+    if (!body) { return false; }
+    var el = document.createElement('script');
+    var objectUrl = '';
+    injectedScriptSeq += 1;
+    el.async = false;
+    try {
+      objectUrl = URL.createObjectURL(new Blob([body], { type: 'text/javascript' }));
+      var srcValue = objectUrl;
+      if (window.__studioTT && typeof window.__studioTT.createScriptURL === 'function') {
+        srcValue = window.__studioTT.createScriptURL(objectUrl);
+      }
+      el.src = srcValue;
+    } catch (_blobErr) {
+      return false;
+    }
+    el.onload = el.onerror = function() {
+      try { URL.revokeObjectURL(objectUrl); } catch (_revErr) {}
+      try { if (el.parentNode) { el.parentNode.removeChild(el); } } catch (_rmErr) {}
+    };
+    try {
+      (document.head || document.documentElement || document.body).appendChild(el);
+      return true;
+    } catch (_appendErr) {
+      try { URL.revokeObjectURL(objectUrl); } catch (_revErr2) {}
+      return false;
+    }
+  }
+
   function runEffects(effects) {
     if (!Array.isArray(effects) || effects.length === 0) { return; }
     for (var i = 0; i < effects.length; i++) {
@@ -687,7 +723,9 @@
       if (!ef || typeof ef !== 'object') { continue; }
       var kind = String(ef.kind || '');
 
-      if (kind === 'clipboard.copy') {
+      if (kind === 'js') {
+        runInjectedScript(ef.code);
+      } else if (kind === 'clipboard.copy') {
         var txt = String(ef.text || '');
         if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
           navigator.clipboard.writeText(txt).catch(function() { copyFallback(txt); });

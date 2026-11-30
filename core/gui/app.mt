@@ -6,6 +6,7 @@ import "studio/App" as appkit;
 import "studio/State" as state;
 import "studio/Storage" as storage;
 import "studio/Theme" as theme;
+import "studio/Components" as ui;
 import "studio/Bridge" as br;
 import "gui/Jobs" as jobs;
 import "gui/Toolchain" as tc;
@@ -74,8 +75,74 @@ fn boot_control_center() {
     state.set("vendor_status", model.check_vendor_update_status(proj));
 }
 
+/// Console drawer resize: drag the grip to change height, double-click to reset.
+/// Delegated from `document` so it survives every frame re-render, and the height
+/// lives in a CSS variable + localStorage so it persists across sessions.
+let drawer_resize_js = r#"
+(function(){
+  if (window.__ccDrawerResize) { return; }
+  window.__ccDrawerResize = true;
+  var KEY = 'cc_drawer_h';
+  var MIN = 48;
+  var DEF = 118;
+  function maxH() { return Math.max(160, Math.round(window.innerHeight * 0.72)); }
+  function apply(h, persist) {
+    var v = Math.max(MIN, Math.min(maxH(), Math.round(h)));
+    document.documentElement.style.setProperty('--cc-drawer-h', v + 'px');
+    if (persist) { try { localStorage.setItem(KEY, String(v)); } catch (e) {} }
+    return v;
+  }
+  var saved = 0;
+  try { saved = parseInt(localStorage.getItem(KEY) || '0', 10) || 0; } catch (e) {}
+  if (saved > 0) { apply(saved, false); }
+  var drag = null;
+  document.addEventListener('pointerdown', function (e) {
+    var grip = e.target && e.target.closest ? e.target.closest('.cc-drawer-grip') : null;
+    if (!grip) { return; }
+    var body = document.querySelector('.cc-drawer-body');
+    if (!body) { return; }
+    drag = { y: e.clientY, h: body.getBoundingClientRect().height, last: 0, grip: grip };
+    drag.last = Math.round(drag.h);
+    grip.classList.add('cc-dragging');
+    try { grip.setPointerCapture(e.pointerId); } catch (_e) {}
+    e.preventDefault();
+  }, true);
+  document.addEventListener('pointermove', function (e) {
+    if (!drag) { return; }
+    drag.last = apply(drag.h + (drag.y - e.clientY), false);
+    e.preventDefault();
+  }, true);
+  function endDrag() {
+    if (!drag) { return; }
+    try { drag.grip.classList.remove('cc-dragging'); } catch (_e) {}
+    // Persist the value we already clamped — re-measuring the element here would
+    // feed the rendered height (padding/border included) back in and drift.
+    if (drag.last > 0) { apply(drag.last, true); }
+    drag = null;
+  }
+  document.addEventListener('pointerup', endDrag, true);
+  document.addEventListener('pointercancel', endDrag, true);
+  document.addEventListener('dblclick', function (e) {
+    var grip = e.target && e.target.closest ? e.target.closest('.cc-drawer-grip') : null;
+    if (!grip) { return; }
+    apply(DEF, true);
+  }, true);
+  window.addEventListener('resize', function () {
+    // Re-clamp against the new viewport without re-measuring the element.
+    var cur = parseInt(localStorage.getItem(KEY) || '0', 10) || 0;
+    if (cur > 0) { apply(cur, true); }
+  });
+})();
+"#
+
+;
+
 fn ready_control_center() {
-    if not is_headless_dry_run() and br.platform() != "web" {
+    if is_headless_dry_run() {
+        return;
+    }
+    br.eval(drawer_resize_js);
+    if br.platform() != "web" {
         tc.trigger_rescan(true);
     }
 }
@@ -101,7 +168,49 @@ fn dismiss_toast(_ev) {
     state.drop("toast_msg");
 }
 
+fn dismiss_need(_ev) {
+    state.drop("need_user");
+}
+
+fn need_action(_ev) {
+    let nu = state.get_or("need_user", null);
+    state.drop("need_user");
+    if nu == null or type_of(nu) != "map" {
+        return;
+    }
+    let a = string(nu["action"]);
+    if a == "reauth" {
+        tc.reauth_apple_id();
+    } elif a == "bind" {
+        tc.bind_ios_admin();
+    } elif a == "retry" {
+        tc.auto_install_iphone(string(state.get_or("need_appdir", "")));
+    }
+}
+
 fn wrap_with_toast(p: map) -> map {
+    let nu = state.get_or("need_user", null);
+    if nu != null and type_of(nu) == "map" and p.has("children") and type_of(p["children"]) == "list" {
+        let shell0 = p["children"][0];
+        if type_of(shell0) == "map" and shell0.has("children") and type_of(shell0["children"]) == "list" {
+            let btns = [];
+            if string(nu["action"]) != "" {
+                btns.push(ui.button(string(nu["label"]), "need_action", "primary"));
+            }
+            btns.push(ui.button(if string(nu["action"]) == "" {
+                "OK" } else {
+                "Dismiss"
+            }, "dismiss_need", "secondary"));
+            shell0["children"].push(
+                ui.dialog(
+                    string(nu["title"]),
+                    string(nu["body"]),
+                    btns,
+                    "dismiss_need"
+                )
+            );
+        }
+    }
     let msg = string(state.get_or("toast_msg", ""));
     if msg != "" and p.has("children") and type_of(p["children"]) == "list" {
         let shell_node = p["children"][0];
@@ -137,6 +246,8 @@ public fn studio_app() {
     .page("Setup", page_setup)
     .handler("flip_theme", flip_theme)
     .handler("dismiss_toast", dismiss_toast)
+    .handler("dismiss_need", dismiss_need)
+    .handler("need_action", need_action)
     .boot(boot_control_center)
     .on_ready(ready_control_center)
     .on_before_close(before_close_control_center);

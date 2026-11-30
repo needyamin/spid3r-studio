@@ -91,7 +91,15 @@ public fn set_html(html: string) {
 public fn eval(js: string) {
     if shim_eval != null {
         shim_eval(js);
+        return;
     }
+    // Web/WASM builds have no GUI bridge (only `main.mt` installs one), so a
+    // direct eval would be silently dropped. Queue the script as a `js` effect
+    // instead: the client runtime executes it after the next frame patch.
+    pending_effects.push({
+        "kind": "js",
+        "code": string(js)
+    });
 }
 
 /// Subscribe to a bridge event channel (delegates to gui_on in the entry).

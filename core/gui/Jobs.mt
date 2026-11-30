@@ -227,6 +227,11 @@ public fn append_log(text: string) {
     let next = cap_logs(cur, text, 80);
     state.set("job_logs", next);
     state.set("job_logs_str", join_lines(next));
+    // Repaint on every line. Without this the console drawer only redraws when
+    // some other state change happens to schedule a frame, so a long job looks
+    // frozen at whatever line landed before the last repaint — the exact symptom
+    // of "stuck at 'checking the device chain...'" while the CLI is still running.
+    appkit.request_render();
 }
 
 public fn append_exec_logs(m: map) {
@@ -238,6 +243,26 @@ public fn append_exec_logs(m: map) {
     if se != "" {
         append_log(se);
     }
+}
+
+/// Pop up a modal telling the user exactly what they must do (and offering a
+/// one-click action: "reauth" | "bind" | "retry" | "" for info only).
+public fn need_user(
+    title: string,
+    body: string,
+    action_label: string = "",
+    action_id: string = ""
+) {
+    state.set("need_user", {
+        "title": title, "body": body, "label": action_label, "action": action_id
+    });
+    append_log("ACTION NEEDED: " + title + " - " + body);
+    appkit.request_render();
+}
+
+public fn clear_need_user() {
+    state.drop("need_user");
+    appkit.request_render();
 }
 
 public fn clear_logs() {
@@ -302,6 +327,8 @@ public fn run_async(title: string, worker_fn, expand_console: bool = true) -> bo
         );
         return false;
     }
+    let my_gen = int(state.get_or("job_gen", 0)) + 1;
+    state.set("job_gen", my_gen);
     state.set("job_busy", true);
     appkit.set_bg_busy(true);
     state.set("job_title", title);
@@ -319,6 +346,12 @@ public fn run_async(title: string, worker_fn, expand_console: bool = true) -> bo
         } catch (e) {
             append_log("error: " + string(e));
             ok = false;
+        }
+        if int(state.get_or("job_gen", 0)) != my_gen {
+            // Stopped by the user (a newer generation owns the UI state now).
+            append_log("(stopped task has exited)");
+            appkit.request_render();
+            return;
         }
         state.set("job_busy", false);
         if ok {
@@ -339,6 +372,122 @@ public fn run_async(title: string, worker_fn, expand_console: bool = true) -> bo
     return true;
 }
 
+fn kill_script(keep_servers: bool) -> string {
+    let head = if keep_servers {
+        "$KEEP=$true; " } else {
+        "$KEEP=$false; "
+    };
+    return head + r#"$me=(Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID)).ParentProcessId; $all=@(Get-CimInstance Win32_Process); function Kids($p){ $all | Where-Object { $_.ParentProcessId -eq $p } | ForEach-Object { $_; Kids $_.ProcessId } }; $ks=@(Kids $me | Where-Object { $_.ProcessId -ne $PID -and ($_.Name -match '^(cmd|wsl|usbipd|python3?|java|gradle[^.]*|xtool|adb|node|idevice[^.]*)\.exe$' -or ($_.Name -eq 'spid3r.exe' -and $_.CommandLine -match 'studio\.mt')) }); $keep=@(); if($KEEP){ foreach($r in ($ks | Where-Object { $_.CommandLine -match 'studio\.mt\s+(dev|run)' })){ $keep+=$r.ProcessId; $keep+=@(Kids $r.ProcessId | ForEach-Object { $_.ProcessId }) } }; $n=0; foreach($k in $ks){ if($keep -notcontains $k.ProcessId){ Write-Output ('killed '+$k.Name+' '+$k.ProcessId); Stop-Process -Id $k.ProcessId -Force -ErrorAction SilentlyContinue; $n++ } }; Write-Output ('stopped '+$n+' process(es)')"#;
+}
+
+/// Stop the running job: kills every child process the GUI spawned (xtool, wsl,
+/// usbipd, spid3r CLI, gradle, ...) and frees the UI immediately. The web
+/// server / desktop preview are kept unless `include_servers` is true.
+public fn stop_active_job(include_servers: bool) {
+    append_log(">>> Stopping active task...");
+    // Free the UI right away; the blocked worker thread exits when its child dies.
+    state.set("job_gen", int(state.get_or("job_gen", 0)) + 1);
+    state.set("job_busy", false);
+    state.set("job_status", "error");
+    state.set("toast_msg", "Task stopped");
+    appkit.set_bg_busy(false);
+    if include_servers {
+        state.set("web_running", false);
+        state.set("web_pid", "");
+    }
+    appkit.request_render();
+    spawn fn() {
+        if is_windows() {
+            let m = run_exec(
+                "powershell",
+                ["-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                kill_script(not include_servers)],
+                null
+            );
+            append_exec_logs(m);
+            // wsl.exe dying does not stop the Linux-side tools.
+            let _ = run_exec(
+                "wsl",
+                ["-e",
+                "bash",
+                "-c",
+                "pkill -TERM -x xtool; pkill -TERM -x swift-build; pkill -TERM -x idevicepair; pkill -TERM -x ideviceinstaller; true"],
+                null
+            );
+        } else {
+            let _ = run_exec(
+                "bash",
+                ["-c",
+                "for p in $(pgrep -P $PPID); do [ \"$p\" != \"$$\" ] && { pkill -TERM -P $p; kill -TERM $p; }; done; pkill -TERM -x xtool; true"],
+                null
+            );
+        }
+        append_log("<<< Stopped. You can start a new task.");
+        appkit.request_render();
+    };
+}
+
+/// Run `spid3r run studio.mt <cli_args>` with output streamed live into the
+/// console (a poller tails a temp log file), instead of appearing only at exit.
+public fn run_studio_cli_streamed(cli_args: list) -> map {
+    let tdir = "/tmp";
+    let tev = env("TEMP");
+    if string(tev) != "none" {
+        tdir = string(tev.unwrap()).trim();
+    }
+    let tmp = trim_slash(tdir) + "/appstudio_job_" + string(unix_ms()) + ".log";
+    let line = "";
+    let res = {
+    };
+    if is_windows() {
+        line = "set SPID3R_PATH=& spid3r run studio.mt";
+        for a in cli_args {
+            line += " " + cmd_quote_win(string(a));
+        }
+        line += " > " + cmd_quote_win(tmp.replace("/", "\\")) + " 2>&1";
+    }
+    state.set("stream_done", false);
+    spawn fn() {
+        let seen = 0;
+        while state.get_or("stream_done", false) != true {
+            sleep_ms(700);
+            let r = read_file(tmp);
+            if r.is_ok() {
+                let s = string(r.unwrap());
+                if s.len() > seen {
+                    append_log(s.slice(seen, s.len()).trim());
+                    seen = s.len();
+                }
+            }
+        }
+    };
+    if is_windows() {
+        res = run_exec("cmd", ["/c", line], null);
+    } else {
+        let a2 = ["-c", "env -u SPID3R_PATH spid3r run studio.mt " + join_args(cli_args) + " > '" + tmp + "' 2>&1"];
+        res = run_exec("bash", a2, null);
+    }
+    sleep_ms(900);
+    state.set("stream_done", true);
+    let rr = read_file(tmp);
+    let out = "";
+    if rr.is_ok() {
+        out = string(rr.unwrap());
+    }
+    return {
+        "code": int(res["code"]), "stdout": "", "stderr": string(res["stderr"]), "streamed": true, "full": out
+    };
+}
+
+fn join_args(xs: list) -> string {
+    let out = "";
+    for a in xs {
+        out += " '" + string(a).replace("'", "'\\''") + "'";
+    }
+    return out;
+}
 public fn detect_lan_ip() -> string {
     if is_windows() {
         let r = run_exec("ipconfig", [], null);

@@ -465,9 +465,64 @@ public fn csp_connect_src_of(appdir: string) -> string {
     return parts.join(" ");
 }
 
+/// Per-app CSP script-src host list from studio.json (`security.scriptSrc` / `csp.scriptSrc`).
+/// Returns a leading-space-prefixed fragment, or "" when nothing is configured.
+/// `'self'`, the per-build nonce, `'wasm-unsafe-eval'` and `blob:` are always present in the template.
+public fn csp_script_src_extra_of(appdir: string) -> string {
+    let m = read_manifest(appdir);
+    let raw = null;
+    if m.has("security") and type_of(m["security"]) == "map" and m["security"].has("scriptSrc") {
+        raw = m["security"]["scriptSrc"];
+    } elif m.has("csp") and type_of(m["csp"]) == "map" and m["csp"].has("scriptSrc") {
+        raw = m["csp"]["scriptSrc"];
+    }
+    if raw == null or type_of(raw) != "list" or raw.len() == 0 {
+        return "";
+    }
+    let out = "";
+    for item in raw {
+        let tok = string(item).trim();
+        if is_safe_csp_token(tok) {
+            out = out + " " + tok;
+        }
+    }
+    return out;
+}
+
+/// Per-app CSP media-src directives from studio.json (`security.mediaSrc` / `csp.mediaSrc`).
+/// `blob:` and `data:` are always included so MediaSource/hls.js object URLs play.
+/// Defaults to `https:` only; cleartext `http:` must be listed explicitly.
+public fn csp_media_src_of(appdir: string) -> string {
+    let m = read_manifest(appdir);
+    let raw = null;
+    if m.has("security") and type_of(m["security"]) == "map" and m["security"].has("mediaSrc") {
+        raw = m["security"]["mediaSrc"];
+    } elif m.has("csp") and type_of(m["csp"]) == "map" and m["csp"].has("mediaSrc") {
+        raw = m["csp"]["mediaSrc"];
+    }
+    let parts = ["'self'", "blob:", "data:"];
+    let seen = {
+        "'self'": true, "blob:": true, "data:": true
+    };
+    if raw != null and type_of(raw) == "list" and raw.len() > 0 {
+        for item in raw {
+            let tok = string(item).trim();
+            if is_safe_csp_token(tok) and not seen.has(tok) {
+                seen[tok] = true;
+                parts.push(tok);
+            }
+        }
+    } else {
+        parts.push("https:");
+    }
+    return parts.join(" ");
+}
+
 /// Build the full Content-Security-Policy meta value for wasmhost.template.html (A-31).
 public fn build_wasm_csp(appdir: string, release: bool = false) -> string {
     let conn = csp_connect_src_of(appdir);
+    let extra_script = csp_script_src_extra_of(appdir);
+    let media = csp_media_src_of(appdir);
     let extra = if release {
         " upgrade-insecure-requests;"
     } else {
@@ -475,8 +530,9 @@ public fn build_wasm_csp(appdir: string, release: bool = false) -> string {
     };
     return "default-src 'self' data: blob: https: appstudio:; "
     + "connect-src " + conn + "; "
-    + "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; "
+    + "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:" + extra_script + "; "
     + "worker-src 'self' blob:; "
+    + "media-src " + media + "; "
     + "style-src 'self' 'unsafe-inline'; "
     + "img-src 'self' data: blob: https: appstudio:; "
     + "object-src 'none'; base-uri 'none'; form-action 'self';" + extra;

@@ -145,7 +145,11 @@ public fn build(
     let t_activity_test = fs.render_template("targets/android/MainActivityTest.kt.tmpl", vars);
     let t_wrap_props = fs.render_template("targets/android/gradle-wrapper.properties.tmpl", vars);
     let t_gradlew = fs.render_template("targets/android/gradlew.tmpl", vars);
-    let t_gradlew_bat = fs.render_template("targets/android/gradlew.bat.tmpl", vars);
+    // cmd.exe refuses to parse a batch file that uses bare LF line endings, so the
+    // .bat payload is normalised to CRLF no matter how the template was checked out.
+    let t_gradlew_bat = fs.render_template("targets/android/gradlew.bat.tmpl", vars)
+    .replace("\r\n", "\n")
+    .replace("\n", "\r\n");
     let t_readme = fs.render_template("targets/android/README.md.tmpl", vars);
     if t_settings == "" or t_root_gradle == "" or t_props == "" or t_app_gradle == "" or t_proguard == "" or t_manifest == "" or t_netsec == "" or t_activity == "" or t_activity_test == "" or t_wrap_props == "" or t_gradlew == "" or t_gradlew_bat == "" or t_readme == "" {
         return 1;
@@ -165,6 +169,10 @@ public fn build(
     }
     if not fs.write_checked(proj + "/gradlew", t_gradlew) {
         return 1;
+    }
+    // `./gradlew` must be executable on POSIX; Windows has no execute bit.
+    if not fs.is_windows() {
+        let _chmod = exec_capture("chmod", ["+x", proj + "/gradlew"], null);
     }
     if not fs.write_checked(proj + "/gradlew.bat", t_gradlew_bat) {
         return 1;

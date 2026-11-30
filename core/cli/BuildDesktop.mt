@@ -5,6 +5,13 @@ import "Fs" as fs;
 import "Manifest" as man;
 import "Exec" as ex;
 
+/// Path of the intermediate bytecode payload for a desktop build.
+/// MUST end in `.matrixc` — `spid3r build` only recognises that extension as the
+/// payload program and otherwise aborts with "the payload would contain no program".
+public fn bytecode_path(outdir: string, name: string) -> string {
+    return outdir + "/._tmp_" + fs.sanitize_swift_ident(name) + ".matrixc";
+}
+
 public fn build(
     appdir: string,
     entry: string,
@@ -29,7 +36,10 @@ public fn build(
     };
     println("building desktop app (" + mode_lbl + ") -> " + out_bin);
 
-    let bc = outdir + "/._tmp_" + fs.sanitize_swift_ident(name) + ".mtc";
+    // The native builder only treats a `*.matrixc` file as the payload program;
+    // any other extension is silently ignored and the build fails with
+    // "the payload would contain no program". Keep the extension exact.
+    let bc = bytecode_path(outdir, name);
     if not ex.run_checked("spid3r", ["compile", entry, "-o", bc], "compiling") {
         return 1;
     }

@@ -8,6 +8,7 @@ import "studio/Router" as nav;
 import "gui/Icons" as ico;
 import "gui/Jobs" as jobs;
 import "gui/Shell" as shell;
+import "gui/Toolchain" as tc;
 import "gui/controllers/StudioController" as ctrl;
 
 fn desktop_card(appdir: string, ready: bool, busy: bool, is_rel: bool) -> map {
@@ -116,7 +117,7 @@ fn android_card(appdir: string, rd: map, busy: bool, is_rel: bool) -> map {
     let out_txt = if built {
         appdir + "/build/android/AndroidApp"
     } elif missing > 0 {
-        "Requires Java JDK, Gradle & Android SDK (see Setup)"
+        "Requires Java JDK & Android SDK (see Setup)"
     } else {
         "Ready to export Gradle project & APK"
     };
@@ -146,8 +147,28 @@ fn android_card(appdir: string, rd: map, busy: bool, is_rel: bool) -> map {
                     }
                     let bm = jobs.run_studio_cli(b_args);
                     jobs.append_exec_logs(bm);
+                    if int(bm["code"]) != 0 or not is_dir(gdir) {
+                        jobs.append_log(
+                            "error: exporting the Gradle project failed — see the log above."
+                        );
+                        return false;
+                    }
                 }
-                let gm = jobs.run_exec("gradle", [gradle_task], gdir);
+                // Always drive the project's own Gradle wrapper: it pins the exact
+                // Gradle version the build files expect and needs no system install.
+                let wrapper = if jobs.is_windows() {
+                    jobs.join_dir(gdir, "gradlew.bat")
+                } else {
+                    jobs.join_dir(gdir, "gradlew")
+                };
+                let gm = {
+                    "code": 1, "stdout": "", "stderr": ""
+                };
+                if file_exists(wrapper) {
+                    gm = jobs.run_exec(wrapper, [gradle_task], gdir);
+                } else {
+                    gm = jobs.run_exec("gradle", [gradle_task], gdir);
+                }
                 jobs.append_exec_logs(gm);
                 return int(gm["code"]) == 0;
             });
@@ -211,16 +232,25 @@ fn ios_card(appdir: string, rd: map, busy: bool, is_rel: bool) -> map {
     }),
     ];
     if missing == 0 {
-        foot.push(ui.button("Install on iPhone", (_ev) => {
-            jobs.run_async("Install iOS .ipa: " + appdir, () => {
-                let m = jobs.run_studio_cli(["ios", "run", appdir]);
-                jobs.append_exec_logs(m);
-                state.set("proj_info", jobs.project_info(appdir));
-                return int(m["code"]) == 0;
-            });
+        foot.push(ui.button("One-Click Install on iPhone", (_ev) => {
+            tc.auto_install_iphone(appdir);
         }, "primary", {
             "flex": 1, "disabled": busy
         }));
+        let auth = state.get_or("xtool_auth", {
+            "ok": false, "state": "unknown"
+        });
+        if type_of(auth) != "map" {
+            auth = {
+                "ok": false, "state": "unknown"
+            };
+        }
+        let auth_ok = auth["ok"] == true;
+        if not auth_ok {
+            foot.push(ui.button("Re-sign in", (_ev) => tc.reauth_apple_id(), "outline", {
+                "cls": "cc-sm"
+            }));
+        }
     } else {
         foot.push(ui.button("Setup iOS ->", (_ev) => nav.replace("Setup"), "outline", {
             "cls": "cc-sm"

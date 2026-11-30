@@ -221,7 +221,7 @@ fn main() -> int {
     }
     ,
     {
-        "id": "gradle", "name": "Gradle", "category": "Android", "status": "missing", "detail": "Not installed", "required_for": "Android", "recommendation": "Install Gradle", "action_kind": "install", "action_label": "Install", "action_arg": "install_gradle", "cmd_hint": ""
+        "id": "gradle", "name": "Gradle Build Tool", "category": "Android", "status": "ok", "detail": "Optional — provided by gradlew", "required_for": "Android Gradle APK", "recommendation": "", "action_kind": "none", "action_label": "", "action_arg": "", "cmd_hint": ""
     }
     ,
     {
@@ -243,11 +243,32 @@ fn main() -> int {
         "iOS detects 1 missing dependency"
     );
     check(
-        int(rd["android_missing"]) == 3 and rd["android_ok"] == false,
-        "Android detects 3 missing dependencies"
+        int(rd["android_missing"]) == 2 and rd["android_ok"] == false,
+        "Android detects 2 missing dependencies (gradle is optional via gradlew)"
     );
     let recs = tc.build_recommendations(partial_checks);
-    check(recs.len() == 4, "build_recommendations filters exact non-ok items");
+    check(recs.len() == 3, "build_recommendations filters exact non-ok items");
+
+    // Gradle must never be a hard Android blocker: the generated project ships gradlew.
+    let no_gradle = [];
+    for c in partial_checks {
+        if c["id"] != "gradle" {
+            no_gradle.push(c);
+        }
+    }
+    no_gradle.push({
+        "id": "gradle", "name": "Gradle Build Tool", "category": "Android", "status": "missing", "detail": "Not installed", "required_for": "Android Gradle APK", "recommendation": "", "action_kind": "none", "action_label": "", "action_arg": "", "cmd_hint": ""
+    });
+    let rd_ng = tc.evaluate_readiness(no_gradle);
+    check(
+        int(rd_ng["android_missing"]) == 2 and rd_ng["android_ok"] == false,
+        "A missing system gradle does not block Android readiness"
+    );
+    let recs_ng = tc.build_recommendations(no_gradle);
+    check(
+        recs_ng.len() == 3,
+        "build_recommendations never asks the user to install gradle"
+    );
 
     // 7. Render all 3 Minimal Control Panel Views cleanly (dark + light, official logo, no mobile tabbar)
     state.set("active_project", "examples/demo");
@@ -265,18 +286,96 @@ fn main() -> int {
         proj_dark.contains("Your Projects") and proj_dark.contains("Quick Actions") and proj_dark.contains("Open in VS Code") and not proj_dark.contains("Source Editor") and not proj_dark.contains("class=\"tabbar\""),
         "Projects renders clean 3-tab Control Panel without editor or mobile tabbar"
     );
+    check(
+        proj_dark.contains("cc-drawer-grip") and proj_dark.contains("cc-drawer-body") and proj_dark.contains("Drag to resize console"),
+        "Console drawer renders a drag grip above the log body"
+    );
+    check(
+        proj_dark.contains("Export Logs") and proj_dark.contains("Run Tests") and proj_dark.contains("Check Code") and proj_dark.contains(
+            "Format"
+        ),
+        "Console exposes Export Logs and the Check & Test tile exposes Format"
+    );
+    state.set("show_console", false);
+    let proj_hidden = render.document(p_proj.Projects(), [], 0);
+    check(
+        not proj_hidden.contains("cc-drawer-grip") and not proj_hidden.contains("cc-drawer-body") and proj_hidden.contains("Show Output"),
+        "Hiding the console removes both the grip and the log body"
+    );
+    state.set("show_console", true);
+    let host_css = string(read_file("core/gui/host.html").unwrap());
+    check(
+        host_css.contains(".cc-drawer-grip") and host_css.contains("--cc-drawer-h") and host_css.contains(
+            "box-sizing: border-box"
+        ),
+        "host.html wires the drawer grip, the height variable and border-box sizing"
+    );
 
     theme.mode("light");
+    // Install / Re-sign in only appear once the iOS toolchain is otherwise
+    // complete, so seed a fully-ready iOS readiness record for this view.
+    state.set("readiness", {
+        "desktop_ok": true,
+        "web_ok": true,
+        "ios_ok": true,
+        "ios_missing": 0,
+        "android_ok": false,
+        "android_missing": 2,
+        "total_ok": 12,
+        "total_issues": 1
+    });
+    state.set("xtool_auth", {
+        "ok": false,
+        "state": "signed-out",
+        "user": "",
+        "team": "",
+        "expiry": "",
+        "raw": "Logged out"
+    });
     let pl_light = render.document(p_plat.Platforms(), [], 0);
     check(
         pl_light.contains("cc-shell cc-light") and pl_light.contains("Build Mode") and pl_light.contains("cc-plat-grid") and pl_light.contains("Desktop") and pl_light.contains("Android") and pl_light.contains("iOS"),
         "Build view renders light Build Mode + 2x2 platform cards"
+    );
+    check(
+        pl_light.contains("Re-sign in") and pl_light.contains("Install on iPhone"),
+        "Build view offers a GUI Re-sign in button next to Install when the Apple ID session is signed out"
     );
 
     let dc_html = render.document(p_doc.Doctor(), [], 0);
     check(
         dc_html.contains("SDK Setup") and dc_html.contains("cc-action-row") and dc_html.contains("Run Studio Tests"),
         "Setup view renders friendly SDK checklist and tools"
+    );
+    check(
+        dc_html.contains("iPhone Deploy") and dc_html.contains("Attach iPhone USB")
+        and dc_html.contains("Pair / Trust iPhone") and dc_html.contains("Fix Visibility")
+        and dc_html.contains("Auto Re-attach") and dc_html.contains("Check Device"),
+        "Setup view exposes one-click iPhone attach/pair/visibility/check operations"
+    );
+    // Apple ID session: every xtool auth operation must be reachable as a button
+    // (the GUI-only workflow), with the signed-out state called out in the card.
+    check(
+        dc_html.contains("Apple ID Signing") and dc_html.contains("Needs login")
+        and dc_html.contains("Re-sign in Apple ID") and dc_html.contains("Auth status")
+        and dc_html.contains("Logout") and dc_html.contains("xtool devices")
+        and dc_html.contains("Full xtool setup"),
+        "Setup view exposes the Apple ID signing row with all re-auth controls"
+    );
+
+    state.set("xtool_auth", {
+        "ok": true,
+        "state": "signed-in",
+        "user": "dev@example.com",
+        "team": "ABCDE12345",
+        "expiry": "12/30/2026, 3:00 PM",
+        "raw": ""
+    });
+    let dc_auth_ok = render.document(p_doc.Doctor(), [], 0);
+    check(
+        dc_auth_ok.contains("Signed in as dev@example.com") and dc_auth_ok.contains("ABCDE12345")
+        and dc_auth_ok.contains("token expires 12/30/2026, 3:00 PM"),
+        "Setup view shows the signed-in Apple ID, team and token expiry"
     );
 
     // 8. Export logs & diagnostic report to docs/logs/ and docs/reports/

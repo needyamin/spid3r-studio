@@ -196,6 +196,8 @@ public fn fill_host_page(
     + "<link rel=\"manifest\" href=\"manifest.json\">" + touch_icon_tag;
 
     let csp_conn = man.csp_connect_src_of(appdir);
+    let csp_script_extra = man.csp_script_src_extra_of(appdir);
+    let csp_media = man.csp_media_src_of(appdir);
     let csp_extra = if release {
         " upgrade-insecure-requests;"
     } else {
@@ -211,6 +213,8 @@ public fn fill_host_page(
     }
     let sri_attr = ex.sri_sha256_attr(outdir + "/spid3r.js");
     let out = tpl.replace("\{\{APP_CSP_CONNECT_SRC\}\}", fs.html_escape(csp_conn))
+    .replace("\{\{APP_CSP_SCRIPT_EXTRA\}\}", fs.html_escape(csp_script_extra))
+    .replace("\{\{APP_CSP_MEDIA_SRC\}\}", fs.html_escape(csp_media))
     .replace("\{\{APP_CSP_EXTRA\}\}", csp_extra)
     .replace("\{\{APP_CSP_NONCE\}\}", csp_nonce)
     .replace("\{\{SPID3R_JS_SRI\}\}", sri_attr)

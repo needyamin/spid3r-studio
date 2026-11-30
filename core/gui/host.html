@@ -673,8 +673,40 @@
     justify-content: space-between;
     gap: 10px;
   }
+  /* Drag handle: drag up/down to resize the console; double-click to reset */
+  #spid3r-root .cc-drawer-grip {
+    flex: none;
+    height: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: ns-resize;
+    background: var(--cc-sidebar);
+    border-top: 1px solid var(--cc-border);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #spid3r-root .cc-drawer-grip::after {
+    content: "";
+    width: 46px;
+    height: 3px;
+    border-radius: 2px;
+    background: var(--cc-border-strong);
+    transition: background .15s ease, width .15s ease;
+  }
+  #spid3r-root .cc-drawer-grip:hover::after,
+  #spid3r-root .cc-drawer-grip.cc-dragging::after {
+    width: 64px;
+    background: var(--cc-primary);
+  }
   #spid3r-root .cc-drawer-body {
-    height: 118px;
+    /* border-box so the height we set is the height we measure back —
+       otherwise every drag would add the vertical padding again. */
+    box-sizing: border-box;
+    height: var(--cc-drawer-h, 118px);
+    min-height: 48px;
+    max-height: 72vh;
     overflow: auto;
     padding: 10px 18px 12px;
     background: var(--cc-drawer-bg);

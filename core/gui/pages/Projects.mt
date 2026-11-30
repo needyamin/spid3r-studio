@@ -249,8 +249,10 @@ public fn Projects() -> map {
         "flex": 1, "disabled": busy
     }), ui.button("Check Code", (_ev) => ctrl.compile_and_diagnose_project(active), "secondary", {
         "flex": 1, "disabled": busy
+    }), ui.button("Format", (_ev) => ctrl.format_project(active), "outline", {
+        "cls": "cc-sm", "disabled": busy
     }),], {
-        "gap": 8
+        "gap": 8, "wrap": true
     }),], {
         "cls": "cc-action-tile"
     });

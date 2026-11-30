@@ -76,6 +76,14 @@ fn render_drawer() -> map {
     }
 
     let right_kids = [];
+    if busy {
+        right_kids.push(ui.button("Stop Task", (_ev) => jobs.stop_active_job(false), "danger", {
+            "cls": "cc-sm"
+        }));
+    }
+    right_kids.push(ui.button("Kill All", (_ev) => jobs.stop_active_job(true), "outline", {
+        "cls": "cc-sm"
+    }));
     if status == "error" {
         right_kids.push(ui.button("Fix Issues", (_ev) => ctrl.trigger_auto_recovery(), "primary", {
             "cls": "cc-sm", "disabled": busy
@@ -87,6 +95,9 @@ fn render_drawer() -> map {
             "cls": "cc-sm"
         }));
     }
+    right_kids.push(ui.button("Export Logs", (_ev) => ctrl.export_diagnostic_logs(), "ghost", {
+        "cls": "cc-sm"
+    }));
     right_kids.push(ui.button("Clear", (_ev) => jobs.clear_logs(), "ghost", {
         "cls": "cc-sm"
     }));
@@ -108,6 +119,12 @@ fn render_drawer() -> map {
     }),
     ];
     if show {
+        drawer_kids.push(ui.node("div", {
+            "cls": "cc-drawer-grip",
+            "role": "separator",
+            "aria_label": "Drag to resize console, double-click to reset",
+            "title": "Drag to resize • double-click to reset"
+        }, []));
         drawer_kids.push(ui.column([ui.text(jobs.logs_text(), "mono")], {
             "cls": "cc-drawer-body"
         }));

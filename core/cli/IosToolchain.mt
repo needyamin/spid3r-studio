@@ -142,33 +142,47 @@ fn exec_xtool_capture(cwd_win: string, x_args: list) -> map {
     } else {
         fs.abs_path(cwd_win)
     };
+    // `exec_capture` gives xtool a pipe, not a TTY. When the Apple ID session is
+    // missing or expired xtool falls back to its interactive login prompts
+    // ("Select login mode", "Apple ID:") and then blocks on a stdin nobody can
+    // write to — the build hangs forever with no output. Closing stdin makes
+    // those prompts fail immediately so we can report an auth error instead.
+    let no_stdin = " < /dev/null";
     if spec.starts_with("wsl-appimage:") {
         let wbin = spec.slice(13, spec.len());
         return run_bash(
             "cd " + sh_quote(dir_s) + " && APPIMAGE_EXTRACT_AND_RUN=1 " + sh_quote(wbin) + args_s
+            + no_stdin
         );
     }
     if spec.starts_with("local-appimage:") {
         let lbin = spec.slice(15, spec.len());
         return run_bash(
             "cd " + sh_quote(dir_s) + " && APPIMAGE_EXTRACT_AND_RUN=1 " + sh_quote(lbin) + args_s
+            + no_stdin
         );
     }
     let cmd_path = spec.slice(4, spec.len());
-    return run_bash("cd " + sh_quote(dir_s) + " && " + sh_quote(cmd_path) + args_s);
+    return run_bash(
+        "cd " + sh_quote(dir_s) + " && " + sh_quote(cmd_path) + args_s + no_stdin
+    );
 }
 
 fn run_xtool(cwd_win: string, x_args: list) -> int {
-    let spec = resolve_xtool_cmd();
-    if spec == "" {
-        println(
-            "error: xtool not found. Install it with: spid3r run studio.mt ios install-tools"
-        );
-        return 1;
-    }
-    let m = exec_xtool_capture(cwd_win, x_args);
+    let m = xtool_out(cwd_win, x_args);
     ex.flush_child_output(m);
     return int(m["code"]);
+}
+
+/// Same as run_xtool but keeps the output so callers can classify the failure.
+fn xtool_out(cwd_win: string, x_args: list) -> map {
+    let spec = resolve_xtool_cmd();
+    if spec == "" {
+        return {
+            "code": 1, "stdout": "", "stderr": "xtool not found"
+        };
+    }
+    return exec_xtool_capture(cwd_win, x_args);
 }
 
 fn first_non_empty_line(s: string) -> string {
@@ -188,6 +202,11 @@ public fn probe_xtool_status() -> string {
     }
     let m = exec_xtool_capture(".", ["--version"]);
     if int(m["code"]) != 0 {
+        // The AppImage may be cached but unrunnable from here (no WSL, no FUSE).
+        // Report it as cached instead of claiming xtool is missing.
+        if file_exists(managed_appimage()) {
+            return XTOOL_VERSION + " (cached, not runnable right now)";
+        }
         return "";
     }
     let ver = first_non_empty_line(string(m["stdout"]));
@@ -231,6 +250,9 @@ public fn usage() {
     println("  status                      Check xtool, WSL, Swift SDK, usbmuxd, and USB status");
     println("  setup [path/to/Xcode.xip]   Show/prepare interactive xtool setup command");
     println("  devices                     List connected iOS devices (and Windows usbipd)");
+    println("  auth-status                 Show the cached Apple ID session (team + token expiry)");
+    println("  auth                        Print the interactive Apple ID login command");
+    println("  logout [--reset-2fa]        Drop the cached Apple ID token");
     println("  run <appdir>                Build, sign & install .ipa onto connected iPhone");
     println("  install <appdir>            Build, sign & install .ipa onto connected iPhone");
     println("  uninstall <appdir>          Uninstall app by bundleID from connected iPhone");
@@ -392,6 +414,77 @@ public fn cmd_status() -> int {
     return 0;
 }
 
+/// Human-readable command that runs the managed xtool binary in the same place
+/// `ios run` uses it (WSL AppImage, PATH install, or native).
+fn xtool_invocation() -> string {
+    let xt = resolve_xtool_cmd();
+    if xt == "native:xtool" {
+        return "xtool";
+    }
+    if xt.starts_with("wsl-appimage:") {
+        return "APPIMAGE_EXTRACT_AND_RUN=1 " + sh_quote(xt.slice(13, xt.len()));
+    }
+    if xt.starts_with("wsl:") {
+        return sh_quote(xt.slice(4, xt.len()));
+    }
+    if xt.starts_with("local-appimage:") {
+        return "APPIMAGE_EXTRACT_AND_RUN=1 " + sh_quote(xt.slice(15, xt.len()));
+    }
+    if xt.starts_with("local:") {
+        return sh_quote(xt.slice(6, xt.len()));
+    }
+    return "";
+}
+
+/// `ios auth-status` — non-interactive read of the cached Apple ID session.
+public fn cmd_auth_status() -> int {
+    println("=== Apple Developer Services (xtool auth status) ===");
+    let m = xtool_out(".", ["auth", "status"]);
+    ex.flush_child_output(m);
+    let raw = (string(m["stdout"]) + " " + string(m["stderr"])).lower();
+    if raw.contains("logged in") and not raw.contains("logged out") {
+        println("[ok] cached session found — check the Token expiry line above.");
+        return 0;
+    }
+    println("[!] not signed in — run: spid3r run studio.mt ios auth");
+    return 1;
+}
+
+/// `ios auth` — explain the interactive login. It must NOT be run through
+/// exec_capture: xtool prompts for mode, Apple ID, password and 2FA, and a
+/// captured pipe makes it wait forever (the classic "it just hangs" report).
+public fn cmd_auth() -> int {
+    let bin = xtool_invocation();
+    if bin == "" {
+        println("xtool is not installed yet. Run first:");
+        println("  spid3r run studio.mt ios install-tools");
+        return 1;
+    }
+    println("Apple ID login is interactive (login mode, Apple ID, password, 2FA, team choice),");
+    println(
+        "so it has to run in a live terminal — a captured pipe would hang on the first prompt."
+    );
+    if fs.is_windows() {
+        println("  wsl -e bash -lc \"" + bin + " auth login\"");
+    } else {
+        println("  " + bin + " auth login");
+    }
+    println("");
+    println("Control Panel equivalent: Setup -> Apple ID Signing -> Re-sign in Apple ID.");
+    return 0;
+}
+
+/// `ios logout [--reset-2fa]` — drop the cached Apple ID token.
+public fn cmd_logout(rest: list) -> int {
+    let args = ["auth", "logout"];
+    for r in rest {
+        if string(r) == "--reset-2fa" or string(r) == "-r" {
+            args.push("--reset-2fa");
+        }
+    }
+    return run_xtool(".", args);
+}
+
 public fn cmd_devices() -> int {
     if fs.is_windows() {
         let u = exec_capture("usbipd", ["list"], null);
@@ -505,6 +598,271 @@ public fn cmd_sdk_install(rest: list) -> int {
     return rc;
 }
 
+/// Troubleshooting block printed when signing/provisioning fails.
+/// `xtool dev build --sign` never runs the device phase, so the phone is not
+/// registered with the team; only the full `xtool dev` flow detects, registers,
+/// provisions, signs and installs in one pass.
+fn print_ios_sign_hint(pkg: string) {
+    println("");
+    println("hint: [Provisioning] failed — Apple found no enabled device on the signing team.");
+    println("      `xtool dev build --sign` skips device registration; the full flow does it.");
+    println("      Run the full flow inside the generated package:");
+    println("        cd " + pkg);
+    println("        xtool dev");
+    println("      If it still fails:");
+    println("        - xtool auth           re-pick the team that owns this iPhone");
+    println("        - add/enable the UDID at developer.apple.com -> Certificates,");
+    println("          Identifiers & Profiles -> Devices");
+    println("        - rm -rf ~/.xtool      clear the cached profile, then retry");
+}
+
+/// Number of devices usbmuxd inside WSL can currently see.
+fn usbmuxd_device_count() -> int {
+    let m = run_bash("idevice_id -l 2>/dev/null || true");
+    if int(m["code"]) != 0 {
+        return 0;
+    }
+    let n = 0;
+    for row in string(m["stdout"]).split("\n") {
+        if string(row).trim() != "" {
+            n += 1;
+        }
+    }
+    return n;
+}
+
+fn restart_usbmuxd() {
+    if not fs.is_windows() {
+        return;
+    }
+    exec_capture("wsl", ["-u", "root", "killall", "usbmuxd"], null);
+    sleep_ms(800);
+    exec_capture("wsl", ["-u", "root", "usbmuxd"], null);
+    sleep_ms(1800);
+}
+
+/// BUSID of the first Apple mobile device shown by `usbipd list`, or "".
+/// Attachments silently drop when the WSL VM idles out and restarts, so the
+/// installer re-attaches by itself instead of asking the user to do it.
+fn detect_apple_busid_win() -> string {
+    if not fs.is_windows() {
+        return "";
+    }
+    let uip_exe = "C:/Program Files/usbipd-win/usbipd.exe";
+    let cmd_u = if file_exists(uip_exe) {
+        uip_exe
+    } else {
+        "usbipd"
+    };
+    let ul = exec_capture(cmd_u, ["list"], null);
+    if ul.is_err() {
+        return "";
+    }
+    let m = ul.unwrap();
+    let out = string(m["stdout"]) + "\n" + string(m["stderr"]);
+    let busid = "";
+    let in_conn = true;
+    for row in out.split("\n") {
+        let r = string(row).trim();
+        if r.starts_with("Connected:") {
+            in_conn = true;
+            continue;
+        }
+        if r.starts_with("Persisted:") {
+            in_conn = false;
+            continue;
+        }
+        if in_conn and (r.contains("05ac:") or r.contains("Apple Mobile Device")) {
+            let cols = r.split(" ");
+            if cols.len() > 0 {
+                busid = string(cols[0]).trim();
+            }
+            break;
+        }
+    }
+    return busid;
+}
+
+/// Self-heal: if usbmuxd lists no device, re-attach the iPhone to WSL and
+/// restart the daemon before giving up. Returns true when a device is visible.
+fn ensure_ios_device_attached() -> bool {
+    if usbmuxd_device_count() > 0 {
+        return true;
+    }
+    let bid = detect_apple_busid_win();
+    if bid == "" {
+        return false;
+    }
+    println("no device visible to usbmuxd — re-attaching the iPhone (" + bid + ") to WSL...");
+    let uip_exe = "C:/Program Files/usbipd-win/usbipd.exe";
+    let cmd_u = if file_exists(uip_exe) {
+        uip_exe
+    } else {
+        "usbipd"
+    };
+    exec_capture(cmd_u, ["attach", "--wsl", "--busid", bid], null);
+    sleep_ms(1500);
+    restart_usbmuxd();
+    return usbmuxd_device_count() > 0;
+}
+
+/// UDID of the visible device, for the registered-device marker (best effort).
+fn ios_udid_marker() -> string {
+    let m = run_bash("idevice_id -l 2>/dev/null || true");
+    return first_non_empty_line(string(m["stdout"]));
+}
+
+/// Best-effort pairing: makes the phone raise its "Trust this computer?" prompt
+/// now, while we are still before the build, instead of failing mid-deploy.
+/// Returns false only when the device is definitely not usable.
+fn ensure_ios_device_ready() -> bool {
+    let sock = run_bash("test -S /var/run/usbmuxd && echo ok || true");
+    if first_non_empty_line(string(sock["stdout"])) != "ok" {
+        println("starting usbmuxd...");
+        if fs.is_windows() {
+            exec_capture("wsl", ["-u", "root", "usbmuxd"], null);
+        } else {
+            exec_capture("usbmuxd", [], null);
+        }
+        sleep_ms(1500);
+    }
+    if usbmuxd_device_count() == 0 {
+        // usbmuxd may have started before the phone was attached; restarting it
+        // forces a rescan of the USB bus.
+        println("no device visible to usbmuxd — restarting it and re-scanning...");
+        restart_usbmuxd();
+    }
+    if not ensure_ios_device_attached() {
+        println("");
+        println(
+            "error: no iPhone is visible to usbmuxd inside WSL, and no Apple USB device is shared."
+        );
+        println("  1. plug the iPhone in via USB and unlock it");
+        println("  2. share it once (Admin PowerShell):");
+        println("       usbipd bind --busid <BUSID> --force");
+        println("  3. or press Attach iPhone USB on the Setup page, then try again");
+        return false;
+    }
+    // Fast path: `idevicepair validate` succeeds only when the phone is paired
+    // AND trusted. When it is — the normal case after a first successful pair —
+    // this returns in a couple of seconds and never shows a prompt.
+    let v = run_bash("timeout 15 idevicepair validate 2>&1");
+    ex.flush_child_output(v);
+    if int(v["code"]) == 0 {
+        println("[ok] iPhone pairing validated.");
+        return true;
+    }
+    // The dialog only shows while the iPhone is unlocked, and a single attempt
+    // gives up in ~2s — faster than a human can unlock a phone — so retry ~30s.
+    println("unlock the iPhone and watch for \"Trust This Computer?\" — tap Trust...");
+    let tries = 8;
+    let i = 1;
+    let lower = "";
+    let saw_lockdown_drop = false;
+    while i <= tries {
+        let p = run_bash("timeout 15 idevicepair pair 2>&1 || true");
+        let out = string(p["stdout"]) + " " + string(p["stderr"]);
+        lower = out.lower();
+        if lower.contains("paired with device") {
+            println("[ok] paired with the iPhone.");
+            return true;
+        }
+        if lower.contains("already paired") {
+            println("[ok] the iPhone is already paired with this computer.");
+            return true;
+        }
+        if lower.contains("no device found") or lower.contains("no device attached") {
+            break;
+        }
+        if lower.contains("could not connect to lockdownd") {
+            saw_lockdown_drop = true;
+        }
+        if i == 1 {
+            println("  waiting for you to tap Trust on the iPhone... (unlock the screen first)");
+        } else {
+            println("  still waiting for Trust... attempt " + string(i) + "/" + string(tries));
+        }
+        sleep_ms(3500);
+        i += 1;
+    }
+    println("");
+    if saw_lockdown_drop {
+        // Pairing exists but the connection itself died — this is iOS cutting
+        // USB data on lock, not an untrusted device.
+        print_ios_usb_accessories_hint();
+        return false;
+    }
+    println("error: the iPhone has not granted trust to this computer.");
+    println("  unlock the iPhone, then tap \"Trust\" on the");
+    println("  \"Trust This Computer?\" dialog and enter the passcode.");
+    println("  If no dialog ever appears, unplug the cable, unlock the phone, plug it back in.");
+    println("  Verify pairing with:  wsl -e bash -lc \"idevicepair pair\"");
+    return false;
+}
+
+/// True when the xtool output points at a lockdown/usbmuxd trust problem rather
+/// than a build or provisioning problem.
+fn looks_like_trust_failure(out: string) -> bool {
+    let lower = string(out).lower();
+    return lower.contains("muxerror") or lower.contains("lockdownd handshake")
+    or lower.contains("not trusted") or lower.contains("trust this computer")
+    or lower.contains("could not connect to lockdownd");
+}
+
+/// True when the xtool output points at a missing/expired Apple ID session
+/// rather than a build, device, or provisioning problem. A stale token makes
+/// xtool drop back to its interactive login prompts, which cannot be answered
+/// from a captured pipe — so this is the "it just sits there" failure mode.
+fn looks_like_auth_failure(out: string) -> bool {
+    let lower = string(out).lower();
+    return lower.contains("please log in with `xtool auth`")
+    or lower.contains("select login mode") or lower.contains("mode selection is required")
+    or lower.contains("no development teams found") or lower.contains("password cannot be empty")
+    or lower.contains("logged out");
+}
+
+fn print_ios_auth_hint() {
+    println("");
+    println("hint: xtool has no usable Apple ID session — auth, not a build error.");
+    println("  An expired token still reports \"Logged in.\", so re-authenticate explicitly:");
+    println("    xtool auth login      Apple ID -> password -> 2FA -> pick your team");
+    println("    xtool auth status     expect: Logged in. + Team ID + Token expiry");
+    println("    xtool auth logout     sign out (add --reset-2fa if login keeps failing)");
+    println("  Then re-run the install. In the Control Panel: Setup -> Re-sign in Apple ID.");
+    println("");
+}
+
+/// iOS cuts USB data connections when the screen is locked unless "USB
+/// Accessories" is allowed — which produces exactly "Could not connect to
+/// lockdownd" from a device that validated fine seconds earlier.
+fn print_ios_usb_accessories_hint() {
+    println("");
+    println("hint: the phone dropped its USB data connection mid-run.");
+    println("  iOS does this when the screen locks and \"USB Accessories\" is off.");
+    println("  1. Settings -> Face ID & Passcode -> (passcode) -> Allow Access When Locked");
+    println("     -> turn ON \"USB Accessories\"");
+    println("  2. Settings -> Display & Brightness -> Auto-Lock -> set to \"Never\" for the install");
+    println("  3. keep the iPhone unlocked while the build and install run");
+    println("  Your pairing is fine — nothing needs to be re-paired.");
+    println("");
+}
+
+fn print_ios_trust_hint(pkg: string) {
+    println("");
+    println("hint: the phone refused the connection — a device prompt, not a build error.");
+    println("  1. unlock the iPhone and keep the screen on");
+    println("  2. tap \"Trust\" on the \"Trust This Computer?\" dialog, then enter the passcode");
+    println("  3. Settings -> Face ID & Passcode -> Allow Access When Locked -> turn ON");
+    println("     \"USB Accessories\" — iOS cuts USB data while the screen is locked otherwise");
+    println("  4. if no dialog appears, restart the daemon and re-pair:");
+    println("       wsl -u root killall usbmuxd && wsl -u root usbmuxd");
+    println("       wsl -e bash -lc \"idevicepair pair\"      (then accept the prompt)");
+    println("  5. re-run the install:");
+    println("        cd " + pkg);
+    println("        xtool dev");
+    println("");
+}
+
 public fn cmd_ios_run(appdir: string, build_ios_fn) -> int {
     let clean = fs.trim_slash(appdir);
     let rc = build_ios_fn();
@@ -523,27 +881,119 @@ public fn cmd_ios_run(appdir: string, build_ios_fn) -> int {
             fs.abs_path(fs.fw_root()),
             "core/tools/ios_install_ipa.py"
         );
-        println("building & signing " + swift_name + ".ipa via xtool...");
-        let brc = run_xtool(pkg, ["dev", "build", "--sign", "--ipa"]);
-        if brc != 0 {
-            return brc;
+        // Full `xtool dev` is the only path that registers the device with the
+        // Apple ID before creating the provisioning profile. Fail before the
+        // build when the phone is not visible or has not granted trust — those
+        // are device prompts, not compiler problems.
+        if not ensure_ios_device_ready() {
+            return 1;
         }
+        println("building, provisioning & installing " + swift_name + " via xtool dev...");
+        // The first-run reassurance is only shown once: after a successful
+        // `xtool dev`, a marker records that the device is registered with the
+        // Apple ID team, so the note does not confuse later runs.
+        let marker = fs.join_dir(fs.toolchains_dir(), "xtool/device_registered.txt");
+        if not file_exists(marker) {
+            println("  (first run: registers this iPhone with your Apple ID — one time only)");
+        }
+        // `xtool dev` uploads the .ipa with 1 MB AFC writes, which stall/fail over
+        // usbip-in-WSL ("AFC Write error: 30", hang after [Connecting] 100%). So the
+        // default path signs an .ipa and installs it with the paced 16 KB uploader.
+        // `xtool dev` is only used once, to register the iPhone with the Apple ID.
+        let ipa_first = fs.join_dir(fs.abs_path(pkg), "xtool/" + swift_name + ".ipa");
+        if file_exists(ipa_first) {
+            let _rm_first = remove_file(ipa_first);
+        }
+        let b0 = xtool_out(pkg, ["dev", "build", "--sign", "--ipa"]);
+        ex.flush_child_output(b0);
+        if (int(b0["code"]) != 0 or not file_exists(ipa_first)) and not file_exists(marker) {
+            println("  (registering this iPhone with your Apple ID via xtool dev — one time only)");
+            let d1 = xtool_out(pkg, ["dev"]);
+            ex.flush_child_output(d1);
+            if int(d1["code"]) == 0 {
+                println("done: installed on iPhone.");
+                return 0;
+            }
+            if looks_like_trust_failure(
+                string(d1["stdout"]) + " " + string(d1["stderr"])
+            ) {
+                print_ios_trust_hint(pkg);
+                return 1;
+            }
+            if looks_like_auth_failure(string(d1["stdout"]) + " " + string(d1["stderr"])) {
+                print_ios_auth_hint();
+                return 1;
+            }
+            let b0r = xtool_out(pkg, ["dev", "build", "--sign", "--ipa"]);
+            ex.flush_child_output(b0r);
+        }
+        if file_exists(ipa_first) and file_exists(installer) {
+            let _wm0 = write_file(marker, "registered");
+            if not ensure_ios_device_ready() {
+                println(
+                    "signed .ipa ready at " + ipa_first + " — install it once the phone is trusted."
+                );
+                return 1;
+            }
+            let inst0 = run_bash(
+                "python3 " + sh_quote(win_to_wsl_path(installer)) + " " + sh_quote(win_to_wsl_path(ipa_first))
+            );
+            ex.flush_child_output(inst0);
+            if int(inst0["code"]) == 0 {
+                println("done: installed on iPhone.");
+                return 0;
+            }
+            if looks_like_trust_failure(
+                string(inst0["stdout"]) + " " + string(inst0["stderr"])
+            ) {
+                print_ios_trust_hint(pkg);
+            }
+            return int(inst0["code"]);
+        }
+        println("xtool could not produce a signed .ipa — retrying...");
         let ipa = fs.join_dir(fs.abs_path(pkg), "xtool/" + swift_name + ".ipa");
+        // Drop any previous .ipa so a failed re-sign can never install a stale binary.
+        if file_exists(ipa) {
+            let _rm_old_ipa = remove_file(ipa);
+        }
+        let b1 = xtool_out(pkg, ["dev", "build", "--sign", "--ipa"]);
+        ex.flush_child_output(b1);
+        if int(b1["code"]) != 0 {
+            print_ios_sign_hint(pkg);
+            return int(b1["code"]);
+        }
         if file_exists(ipa) and file_exists(installer) {
-            let sock = run_bash("test -S /var/run/usbmuxd && echo ok || true");
-            if first_non_empty_line(string(sock["stdout"])) != "ok" {
-                exec_capture("wsl", ["-u", "root", "usbmuxd"], null);
-                sleep_ms(1000);
+            if not ensure_ios_device_ready() {
+                println("signed .ipa ready at " + ipa + " — install it once the phone is trusted.");
+                return 1;
             }
             let inst_r = run_bash(
                 "python3 " + sh_quote(win_to_wsl_path(installer)) + " " + sh_quote(win_to_wsl_path(ipa))
             );
             ex.flush_child_output(inst_r);
-            return int(inst_r["code"]);
+            let irc = int(inst_r["code"]);
+            if irc != 0 and looks_like_trust_failure(
+                string(inst_r["stdout"]) + " " + string(inst_r["stderr"])
+            ) {
+                print_ios_trust_hint(pkg);
+            }
+            return irc;
         }
+        print_ios_sign_hint(pkg);
+        return 1;
     }
     println("deploying " + man.app_name_of(clean) + " to connected iPhone via xtool dev...");
-    return run_xtool(pkg, ["dev"]);
+    let d2 = xtool_out(pkg, ["dev"]);
+    ex.flush_child_output(d2);
+    let drc2 = int(d2["code"]);
+    if drc2 != 0 {
+        if looks_like_trust_failure(string(d2["stdout"]) + " " + string(d2["stderr"])) {
+            print_ios_trust_hint(pkg);
+        } else {
+            print_ios_sign_hint(pkg);
+        }
+    }
+    return drc2;
 }
 
 public fn cmd_ios(rest: list, build_ios_fn_for_dir) -> int {
@@ -574,6 +1024,15 @@ public fn cmd_ios(rest: list, build_ios_fn_for_dir) -> int {
     }
     if sub == "devices" {
         return cmd_devices();
+    }
+    if sub == "auth" or sub == "login" {
+        return cmd_auth();
+    }
+    if sub == "auth-status" {
+        return cmd_auth_status();
+    }
+    if sub == "logout" {
+        return cmd_logout(sub_rest);
     }
     if sub == "setup" {
         return cmd_setup(sub_rest);

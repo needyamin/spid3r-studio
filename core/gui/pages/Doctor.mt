@@ -177,6 +177,136 @@ public fn Doctor() -> map {
     }
     body.push(ui.card(tool_kids));
 
+    // iPhone deploy card — every step of the USB chain as a one-click button,
+    // so no terminal round-trips are needed to get an app onto the phone.
+    let ios_busid = string(state.get_or("ios_busid", ""));
+    let ios_state = string(state.get_or("ios_usb_state", ""));
+    let ios_udid = string(state.get_or("ios_udid", ""));
+    let mux_on = state.get_or("usbmuxd_running", false) == true;
+    let step_txt = if ios_udid != "" {
+        "Ready — WSL sees the iPhone. Press Install on iPhone on the Build page."
+    } elif ios_busid == "" {
+        "No iPhone detected on USB — plug it in with a data cable, then press Rescan."
+    } elif ios_state == "Shared" {
+        "Step 1 of 2 — the phone is shared with usbipd but not handed to WSL. Press Attach iPhone USB."
+    } elif ios_state == "Not shared" {
+        "One-time step — bind the phone with Bind BUSID (Admin), then press Attach iPhone USB."
+    } elif mux_on {
+        "Step 1 of 2 — Windows says Attached but WSL sees nothing. Press Fix Visibility (restart usbmuxd)."
+    } else {
+        "usbmuxd is not running in WSL. Press Start usbmuxd & Pair."
+    };
+    let ios_kids = [
+    ui.row([ui.column([ui.title("iPhone Deploy"), ui.caption(
+        "Attach, pair and install — no terminal needed."
+    ),], {
+        "flex": 1
+    }), ui.badge(if ios_udid != "" {
+        "Phone ready"
+    } else {
+        "Needs setup"
+    }, if ios_udid != "" {
+        "success"
+    } else {
+        "accent"
+    }),], {
+        "gap": 10, "wrap": true
+    }),
+    ui.row([ui.text(step_txt, "cc-code-text")], {
+        "cls": "cc-code-box"
+    }),
+    ui.row([ui.button("Attach iPhone USB", (_ev) => tc.attach_ios_usb(), "primary", {
+        "cls": "cc-sm", "disabled": busy or ios_busid == ""
+    }), ui.button("Pair / Trust iPhone", (_ev) => tc.pair_ios_device(), "secondary", {
+        "cls": "cc-sm", "disabled": busy or ios_busid == ""
+    }), ui.button("Fix Visibility", (_ev) => tc.restart_ios_usbmuxd(), "outline", {
+        "cls": "cc-sm", "disabled": busy or ios_busid == ""
+    }), ui.button("Auto Re-attach", (_ev) => tc.auto_attach_ios_usb(), "outline", {
+        "cls": "cc-sm", "disabled": busy or ios_busid == ""
+    }), ui.button("Check Device", (_ev) => tc.check_ios_device(), "ghost", {
+        "cls": "cc-sm", "disabled": busy
+    }), ui.button("Rescan", (_ev) => tc.trigger_rescan(), "ghost", {
+        "cls": "cc-sm", "disabled": busy
+    }),], {
+        "gap": 8, "wrap": true
+    }),
+    ];
+
+    // Apple ID / xtool session. A stale token does not fail loudly: xtool just
+    // re-asks for credentials on stdin, which a spawned (TTY-less) build can
+    // never answer — so surface the session state and the re-auth buttons here.
+    let auth = state.get_or("xtool_auth", {
+        "ok": false, "state": "unknown", "user": "", "team": "", "expiry": "", "raw": ""
+    });
+    if type_of(auth) != "map" {
+        auth = {
+            "ok": false, "state": "unknown", "user": "", "team": "", "expiry": "", "raw": ""
+        };
+    }
+    let auth_ok = auth["ok"] == true;
+    let auth_state = string(auth["state"]);
+    let auth_txt = if auth_state == "missing" {
+        "xtool is not installed yet — install it from the checklist above."
+    } elif auth_ok {
+        "Signed in" + (if string(auth["user"]) != "" {
+            " as " + string(auth["user"]) } else {
+            ""
+        }) + (if string(auth["team"]) != "" {
+            " · team " + string(auth["team"]) } else {
+            ""
+        }) + (if string(auth["expiry"]) != "" {
+            " · token expires " + string(auth["expiry"]) } else {
+            ""
+        })
+    } elif auth_state == "signed-out" {
+        "Logged out — builds will stall on the credential prompt. Re-sign in."
+    } else {
+        "Session state unknown — run Auth status."
+    };
+    ios_kids.push(ui.divider());
+    ios_kids.push(ui.row([ui.column([ui.title("Apple ID Signing"), ui.caption(auth_txt),], {
+        "flex": 1
+    }), ui.badge(if auth_ok {
+        "Signed in"
+    } elif auth_state == "missing" {
+        "No xtool"
+    } else {
+        "Needs login"
+    }, if auth_ok {
+        "success"
+    } else {
+        "accent"
+    }),], {
+        "gap": 10, "wrap": true
+    }));
+    ios_kids.push(ui.row([ui.button("Re-sign in Apple ID", (_ev) => tc.reauth_apple_id(), if auth_ok {
+        "secondary"
+    } else {
+        "primary"
+    }, {
+        "cls": "cc-sm"
+    }), ui.button("Auth status", (_ev) => tc.xtool_auth_status(), "outline", {
+        "cls": "cc-sm", "disabled": busy
+    }), ui.button("Logout", (_ev) => tc.xtool_logout(), "outline", {
+        "cls": "cc-sm", "disabled": busy
+    }), ui.button("xtool devices", (_ev) => tc.xtool_devices(), "outline", {
+        "cls": "cc-sm", "disabled": busy
+    }), ui.button("Full xtool setup", (_ev) => tc.xtool_setup_flow(), "ghost", {
+        "cls": "cc-sm"
+    }),], {
+        "gap": 8, "wrap": true
+    }));
+    if ios_busid != "" {
+        ios_kids.push(ui.caption("Bus " + ios_busid + " · usbipd: " + ios_state + " · usbmuxd: " + (if mux_on {
+            "running" } else {
+            "stopped"
+        }) + " · WSL sees phone: " + (if ios_udid != "" {
+            "yes" } else {
+            "no"
+        })));
+    }
+    body.push(ui.card(ios_kids));
+
     return shell.render_shell(
         "Setup",
         "SDK Setup",

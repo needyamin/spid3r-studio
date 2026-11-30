@@ -292,10 +292,24 @@ fn is_allowed_html_tag(tag: string) -> bool {
     "div", "span", "p", "b", "i", "em", "strong", "u", "small", "br", "hr",
     "ul", "ol", "li", "code", "pre", "a", "h1", "h2", "h3", "h4", "h5", "h6",
     "table", "thead", "tbody", "tr", "th", "td",
+    "video", "audio", "source", "track",
     "svg", "g", "path", "circle", "rect", "line", "polyline", "polygon", "ellipse",
     ];
     for t in allowed {
         if t == tag {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// HTML boolean attributes: emitted bare (`controls`) instead of `controls=""`.
+fn is_boolean_html_attr(attr: string) -> bool {
+    let allowed = [
+    "controls", "autoplay", "muted", "playsinline", "loop", "default",
+    ];
+    for a in allowed {
+        if a == attr {
             return true;
         }
     }
@@ -309,6 +323,9 @@ fn is_allowed_html_attr(attr: string) -> bool {
     "stroke-linecap", "stroke-linejoin", "d", "x", "y", "x1", "y1", "x2", "y2",
     "cx", "cy", "r", "rx", "ry", "points", "transform", "xmlns",
     "colspan", "rowspan", "href", "style",
+    "src", "poster", "controls", "autoplay", "muted", "playsinline", "loop",
+    "preload", "type", "kind", "srclang", "default", "label", "crossorigin",
+    "referrerpolicy",
     ];
     for a in allowed {
         if a == attr {
@@ -316,6 +333,19 @@ fn is_allowed_html_attr(attr: string) -> bool {
         }
     }
     return false;
+}
+
+/// Media URL guard: like safe_url, but also permits same-origin `blob:` object URLs
+/// produced by MediaSource / hls.js.
+fn safe_media_url(raw: string) -> string {
+    let t = string(raw).trim();
+    if t == "" {
+        return "";
+    }
+    if t.lower().starts_with("blob:") {
+        return t;
+    }
+    return safe_url(t);
 }
 
 fn is_drop_body_tag(tag: string) -> bool {
@@ -390,6 +420,14 @@ fn sanitize_tag_attrs(raw_attrs: string) -> string {
             out += " xmlns=\"http://www.w3.org/2000/svg\"";
             continue;
         }
+        if alow == "src" or alow == "poster" {
+            let safe_m = safe_media_url(aval);
+            if safe_m == "" {
+                continue;
+            }
+            out += " " + alow + "=\"" + esc_attr(safe_m) + "\"";
+            continue;
+        }
         if alow == "style" {
             let safe_s = esc_style(aval);
             if safe_s == "" {
@@ -405,6 +443,8 @@ fn sanitize_tag_attrs(raw_attrs: string) -> string {
         };
         if has_val {
             out += " " + emit_name + "=\"" + esc_attr(aval) + "\"";
+        } elif is_boolean_html_attr(alow) {
+            out += " " + emit_name;
         }
     }
     return out;

@@ -2,6 +2,7 @@
 // End-to-end WASM REPL protocol checks + CLI integration smoke tests (new -> check -> upgrade -> build -> dev --once -> clean).
 
 import "tools/FlatKit" as flatkit;
+import "cli/BuildDesktop" as b_desk;
 
 let passed = 0;
 let failed = 0;
@@ -647,6 +648,24 @@ public fn studio_app() {
             smoke + "/build/android/AndroidApp/gradle/wrapper/gradle-wrapper.properties"
         ),
         "A-47 android build emits Gradle wrapper files"
+    );
+    // cmd.exe cannot parse a batch file with bare LF endings - it fails with
+    // "... was unexpected at this time." and the APK build never starts.
+    let gbat = read_file(smoke + "/build/android/AndroidApp/gradlew.bat");
+    let gbat_s = if gbat.is_ok() {
+        string(gbat.unwrap())
+    } else {
+        ""
+    };
+    check_ok(
+        gbat_s.contains("\r\n") and not gbat_s.replace("\r\n", "").contains("\n"),
+        "A-47 gradlew.bat is CRLF-terminated so cmd.exe can parse it"
+    );
+    // `spid3r build` only accepts *.matrixc as the payload program; a *.mtc payload
+    // aborts with "the payload would contain no program".
+    check_ok(
+        b_desk.bytecode_path("out", "Studio Demo").ends_with(".matrixc"),
+        "desktop bytecode payload uses the .matrixc extension the native builder requires"
     );
     let nsc = read_file(
         smoke + "/build/android/AndroidApp/app/src/main/res/xml/network_security_config.xml"

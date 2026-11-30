@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, user-scalable=no">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob: https: appstudio:; connect-src {{APP_CSP_CONNECT_SRC}}; script-src 'self' 'nonce-{{APP_CSP_NONCE}}' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: appstudio:; object-src 'none'; base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'; trusted-types appstudio;{{APP_CSP_EXTRA}}">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob: https: appstudio:; connect-src {{APP_CSP_CONNECT_SRC}}; script-src 'self' 'nonce-{{APP_CSP_NONCE}}' 'wasm-unsafe-eval' blob:{{APP_CSP_SCRIPT_EXTRA}}; worker-src 'self' blob:; media-src {{APP_CSP_MEDIA_SRC}}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: appstudio:; object-src 'none'; base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'; trusted-types appstudio;{{APP_CSP_EXTRA}}">
 <title>{{APP_TITLE}}</title>
 {{APP_ICON_TAG}}
 {{APP_PWA_TAGS}}
@@ -638,11 +638,15 @@ html,body{margin:0;padding:0;height:100%;background:#f4f5fb;}
     var swOk = (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1');
     if (swOk && location.protocol !== 'appstudio:' && location.hostname !== 'appassets.androidplatform.net') {
       navigator.serviceWorker.addEventListener('controllerchange', syncOfflineBanner);
-      navigator.serviceWorker.register('sw.js').catch(function(err) {
-        if (typeof console !== 'undefined' && console.warn) {
-          console.warn('[AppStudio] service worker registration failed:', err);
-        }
-      });
+      var swUrl = 'sw.js';
+      try { swUrl = asTrustedScriptUrl('sw.js'); } catch (_swUrlErr) {}
+      try {
+        navigator.serviceWorker.register(swUrl).catch(function(err) {
+          if (typeof console !== 'undefined' && console.warn) {
+            console.warn('[AppStudio] service worker registration failed:', err);
+          }
+        });
+      } catch (_swRegErr) {}
     }
   }
 

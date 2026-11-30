@@ -22,7 +22,7 @@ public fn usage() {
         "  build <appdir> [--target T] [--release]  T = web (default) | android | ios | desktop"
     );
     println(
-        "  ios <subcommand>                  Manage xtool & deploy iOS (install-tools|status|setup|devices|run)"
+        "  ios <subcommand>                  Manage xtool & deploy iOS (install-tools|status|setup|devices|auth-status|auth|logout|run)"
     );
     println(
         "  test [filter] [--all]             Run fmt --check, strict checks, and test suites"
