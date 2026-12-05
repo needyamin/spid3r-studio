@@ -411,7 +411,7 @@ fn main() -> int {
         "local_cut_clip", "local_paste", "local_zip", "local_unzip",
         "local_open_system", "local_fav_toggle", "viewer_close", "viewer_toggle_mode",
         "editor_discard", "editor_keep", "editor_leave_discard", "editor_leave_cancel",
-        "quick_exec", "share_start", "remote_upload", "conn_save"
+        "quick_exec", "share_start", "tunnel_start", "tunnel_open", "tunnel_copy", "tunnel_stop", "remote_upload", "conn_save"
     ];
     for name in required {
         check(br.has_named(string(name)), "handler registered: " + string(name));

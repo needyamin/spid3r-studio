@@ -835,6 +835,7 @@ public fn on_share_start(_ev) {
         state.set("share_link", string(info["link"]));
         state.set("share_port", string(info["port"]));
         state.set("share_dir", dir);
+        state.set("share_nonce", string(info["token"]));
         toast("Web File Manager live: " + string(info["link"]), "success");
         try {
             br.open_url(string(info["link"]));
@@ -923,28 +924,134 @@ public fn on_share_copy(_ev) {
 
 public fn on_share_stop(_ev) {
     if active_svc != null and not active_svc.has_native_fs() {
-        let js = "(function(){"
-            + "var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.studioNative;"
-            + "if(h&&typeof h.postMessage==='function'){h.postMessage({id:'',action:'lan_share_stop',payload:{}});}"
-            + "})();";
-        br.eval(js);
+        ios_native_call("lan_share_stop", "{}", "share_native_stopped");
         state.drop("share_link");
         state.drop("share_port");
         state.drop("share_dir");
+        state.drop("share_nonce");
         toast("Sharing stopped", "success");
         sync_state();
         return;
     }
+    let _ = share.stop_cloudflare_tunnel(cfg.data_dir(), string(state.get_or("tunnel_pid", "")));
+    state.drop("tunnel_link");
+    state.drop("tunnel_pid");
+    state.drop("tunnel_loading");
     let sdir = string(state.get_or("share_dir", cfg.downloads_dir()));
     let res = share.stop(sdir);
     if errors.is_ok_result(res) {
         state.drop("share_link");
         state.drop("share_port");
         state.drop("share_dir");
+        state.drop("share_nonce");
         toast("Sharing stopped", "success");
     } else {
         toast(res["error"].message, "danger");
     }
+}
+
+public fn on_tunnel_start(_ev) {
+    state.drop("sidebar_open");
+    if state.get_or("tunnel_loading", false) == true {
+        toast("Cloudflare Tunnel is starting…", "info");
+        return;
+    }
+    let existing = string(state.get_or("tunnel_link", ""));
+    if existing != "" {
+        toast("Tunnel already live: " + existing, "info");
+        try {
+            br.open_url(existing);
+        } catch (_e) {}
+        return;
+    }
+    if active_svc != null and not active_svc.has_native_fs() {
+        toast("Cloudflare Tunnel runs from Desktop FMSP (Windows/macOS/Linux). On phone, use Wi-Fi Transfer above.", "info");
+        return;
+    }
+
+    // Ensure local Web File Manager server is listening before opening Cloudflare Quick Tunnel.
+    let s_link = string(state.get_or("share_link", ""));
+    let s_port = 0;
+    let s_tok = string(state.get_or("share_nonce", ""));
+    if s_link == "" {
+        let dir = entry_model.normalize_path(string(state.get_or("local_path", cfg.downloads_dir())));
+        if not is_dir(dir) {
+            dir = cfg.downloads_dir();
+        }
+        let nonce = br.session_nonce();
+        let res = share.start(dir, SHARE_PORT, nonce);
+        if not errors.is_ok_result(res) {
+            toast(res["error"].message, "danger");
+            return;
+        }
+        let info = res["value"];
+        state.set("share_link", string(info["link"]));
+        state.set("share_port", string(info["port"]));
+        state.set("share_dir", dir);
+        state.set("share_nonce", string(info["token"]));
+        s_port = int(info["port"]);
+        s_tok = string(info["token"]);
+    } else {
+        s_port = int(state.get_or("share_port", string(SHARE_PORT)));
+        if s_tok == "" {
+            s_tok = share.query_value(s_link, "token");
+        }
+    }
+
+    state.set("tunnel_loading", true);
+    toast("Starting free Cloudflare Tunnel… (first run downloads cloudflared)", "info");
+    appkit.set_bg_busy(true);
+    let data_dir = cfg.data_dir();
+    spawn(fn() {
+        let tr = share.start_cloudflare_tunnel(s_port, s_tok, data_dir);
+        state.drop("tunnel_loading");
+        if errors.is_ok_result(tr) {
+            let tv = tr["value"];
+            let tlink = string(tv["link"]);
+            state.set("tunnel_link", tlink);
+            state.set("tunnel_pid", string(tv["pid"]));
+            toast("Cloudflare Tunnel live worldwide: " + tlink, "success");
+            try {
+                br.open_url(tlink);
+            } catch (_e) {}
+        } else {
+            toast(tr["error"].message, "danger");
+        }
+        sync_state();
+        appkit.request_render();
+        appkit.set_bg_busy(false);
+    });
+}
+
+public fn on_tunnel_open(_ev) {
+    let link = string(state.get_or("tunnel_link", ""));
+    if link == "" {
+        return;
+    }
+    try {
+        br.open_url(link);
+    } catch (_e) {}
+}
+
+public fn on_tunnel_copy(_ev) {
+    let link = string(state.get_or("tunnel_link", ""));
+    if link == "" {
+        return;
+    }
+    try {
+        br.copy_text(link);
+    } catch (_e) {}
+    toast("Tunnel link copied: " + link, "success");
+}
+
+public fn on_tunnel_stop(_ev) {
+    let pid = string(state.get_or("tunnel_pid", ""));
+    let _ = share.stop_cloudflare_tunnel(cfg.data_dir(), pid);
+    state.drop("tunnel_link");
+    state.drop("tunnel_pid");
+    state.drop("tunnel_loading");
+    toast("Cloudflare Tunnel stopped", "success");
+    sync_state();
 }
 
 // ---------------------------------------------------------------------

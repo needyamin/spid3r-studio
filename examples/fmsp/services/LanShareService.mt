@@ -779,7 +779,7 @@ loadDir('');"#;
 
 public fn lan_ip() -> string {
     try {
-        let r = exec_capture("ipconfig", [], 5000);
+        let r = exec_capture("ipconfig", [], null);
         if r.is_ok() {
             let text = string(r.unwrap()["stdout"]);
             for line in text.split("\n") {
@@ -917,8 +917,8 @@ fn media_worker_loop(listener: map, token: string) {
 fn send_cors_preflight(conn: map) {
     let head = "HTTP/1.1 204 No Content\r\n"
         + "Access-Control-Allow-Origin: *\r\n"
-        + "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n"
-        + "Access-Control-Allow-Headers: Range\r\n"
+        + "Access-Control-Allow-Methods: GET, POST, PUT, HEAD, OPTIONS\r\n"
+        + "Access-Control-Allow-Headers: Range, Content-Type\r\n"
         + "Access-Control-Allow-Private-Network: true\r\n"
         + "Cross-Origin-Resource-Policy: cross-origin\r\n"
         + "Content-Length: 0\r\n"
@@ -1072,6 +1072,10 @@ fn route_request(conn: map, share_dir: string, port: int, token: string) {
         }
     }
     let supplied_token = query_value(path, "token");
+    if method == "OPTIONS" {
+        send_cors_preflight(conn);
+        return;
+    }
     if token == "" or not ns.secure_equals(supplied_token, token) {
         send_response(conn, 401, "<html><body><h1>401 Unauthorized</h1></body></html>");
         return;
@@ -1498,4 +1502,315 @@ fn send_head(conn: map, status: int) {
         + "Content-Length: 0\r\n"
         + "Connection: close\r\n\r\n";
     ns.tp_write(conn, head, {});
+}
+
+// ---------------------------------------------------------------------------
+// Free Cloudflare Quick Tunnel (trycloudflare.com) for worldwide transfers
+// ---------------------------------------------------------------------------
+
+fn cf_is_windows() -> bool {
+    try {
+        let os_opt = env("OS");
+        if string(os_opt).lower().contains("windows") {
+            return true;
+        }
+    } catch (_e) {}
+    return file_exists("C:/Windows/System32/cmd.exe");
+}
+
+fn is_url_host_char(ch: string) -> bool {
+    let c = string(ch).lower();
+    return "abcdefghijklmnopqrstuvwxyz0123456789.-".contains(c);
+}
+
+/// Extract the public https://<slug>.trycloudflare.com URL from cloudflared logs.
+public fn extract_trycloudflare_url(log_text: string) -> string {
+    let src = string(log_text);
+    let idx = 0;
+    let total = len(src);
+    while idx < total {
+        let pos = src.slice(idx, total).index_of("https://");
+        if pos < 0 {
+            break;
+        }
+        let start = idx + pos;
+        let end = start + 8;
+        while end < total and is_url_host_char(src.slice(end, end + 1)) {
+            end += 1;
+        }
+        let cand = src.slice(start, end);
+        let low = cand.lower();
+        if low.ends_with(".trycloudflare.com") and low != "https://api.trycloudflare.com" and low != "https://update.trycloudflare.com" and len(low) > len("https://.trycloudflare.com") + 3 {
+            return cand;
+        }
+        idx = end;
+    }
+    return "";
+}
+
+fn find_cloudflared_existing(bin_dir: string) -> string {
+    let is_win = cf_is_windows();
+    let local_bin = if is_win {
+        bin_dir + "/cloudflared.exe" } else {
+        bin_dir + "/cloudflared"
+    };
+    if file_exists(local_bin) {
+        return local_bin;
+    }
+    if is_win {
+        let cands = [
+            "C:/Program Files/cloudflared/cloudflared.exe",
+            "C:/Program Files (x86)/cloudflared/cloudflared.exe",
+        ];
+        try {
+            let lad = env("LOCALAPPDATA");
+            if string(lad) != "none" {
+                let lbin = string(lad.unwrap()).replace("\\", "/") + "/FMSP/bin/cloudflared.exe";
+                cands.push(lbin);
+            }
+        } catch (_e0) {}
+        for c in cands {
+            if file_exists(string(c)) {
+                return string(c);
+            }
+        }
+        try {
+            let wr = exec_capture("where", ["cloudflared"], null);
+            if wr.is_ok() and int(wr.unwrap()["code"]) == 0 {
+                for line in string(wr.unwrap()["stdout"]).split("\n") {
+                    let p = string(line).trim();
+                    if p != "" and file_exists(p) {
+                        return p;
+                    }
+                }
+            }
+        } catch (_e) {}
+    } else {
+        try {
+            let wr = exec_capture("which", ["cloudflared"], null);
+            if wr.is_ok() and int(wr.unwrap()["code"]) == 0 {
+                let p = string(wr.unwrap()["stdout"]).trim();
+                if p != "" and file_exists(p) {
+                    return p;
+                }
+            }
+        } catch (_e) {}
+    }
+    return "";
+}
+
+public fn find_or_install_cloudflared(bin_dir: string) -> map {
+    let existing = find_cloudflared_existing(bin_dir);
+    if existing != "" {
+        return errors.ok_result(existing);
+    }
+    let _ = dir_create(bin_dir);
+    let is_win = cf_is_windows();
+    if is_win {
+        let dest = bin_dir + "/cloudflared.exe";
+        let dl_url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe";
+        let downloaded = false;
+        try {
+            let cr = exec_capture("curl.exe", ["-fsSL", "--retry", "2", "-o", dest.replace("/", "\\"), dl_url], null);
+            if cr.is_ok() and int(cr.unwrap()["code"]) == 0 and file_exists(dest) {
+                downloaded = true;
+            }
+        } catch (_e) {}
+        if not downloaded {
+            try {
+                let ps_cmd = "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri '" + dl_url + "' -OutFile '" + dest.replace("/", "\\") + "'";
+                let pr = exec_capture("powershell", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_cmd], null);
+                if pr.is_ok() and int(pr.unwrap()["code"]) == 0 and file_exists(dest) {
+                    downloaded = true;
+                }
+            } catch (_e2) {}
+        }
+        if downloaded {
+            try {
+                let sr = file_size(dest);
+                if sr.is_ok() and int(sr.unwrap()) > 1000000 {
+                    return errors.ok_result(dest);
+                }
+            } catch (_e3) {}
+        }
+        return errors.err_result(
+            errors.make("E_TUNNEL_BIN", "Could not download cloudflared automatically. Install cloudflared (`winget install Cloudflare.cloudflared`) and try again.")
+        );
+    }
+
+    let is_mac = is_dir("/System/Library");
+    let arch = "amd64";
+    try {
+        let ur = exec_capture("uname", ["-m"], null);
+        if ur.is_ok() {
+            let m = string(ur.unwrap()["stdout"]).trim().lower();
+            if m.contains("arm64") or m.contains("aarch64") {
+                arch = "arm64";
+            }
+        }
+    } catch (_e) {}
+    let dest = bin_dir + "/cloudflared";
+    if is_mac {
+        let tgz = bin_dir + "/cloudflared.tgz";
+        let dl_url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-" + arch + ".tgz";
+        let cr = exec_capture("curl", ["-fsSL", "--retry", "2", "-o", tgz, dl_url], null);
+        if cr.is_ok() and int(cr.unwrap()["code"]) == 0 {
+            let _ = exec_capture("tar", ["-xzf", tgz, "-C", bin_dir], null);
+            try {
+                file_delete(tgz);
+            } catch (_e) {}
+            if file_exists(dest) {
+                let _ = exec_capture("chmod", ["+x", dest], null);
+                return errors.ok_result(dest);
+            }
+        }
+    } else {
+        let dl_url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-" + arch;
+        let cr = exec_capture("curl", ["-fsSL", "--retry", "2", "-o", dest, dl_url], null);
+        if cr.is_ok() and int(cr.unwrap()["code"]) == 0 and file_exists(dest) {
+            let _ = exec_capture("chmod", ["+x", dest], null);
+            return errors.ok_result(dest);
+        }
+    }
+    return errors.err_result(
+        errors.make("E_TUNNEL_BIN", "Could not install cloudflared automatically. Please install cloudflared on PATH and retry.")
+    );
+}
+
+public fn stop_cloudflare_tunnel(state_dir: string, pid_override: string = "") -> map {
+    let pid_file = state_dir + "/cloudflared.pid";
+    let pid = string(pid_override).trim();
+    if pid == "" and file_exists(pid_file) {
+        let rr = read_file(pid_file);
+        if rr.is_ok() {
+            pid = string(rr.unwrap()).trim();
+        }
+    }
+    if pid != "" {
+        if cf_is_windows() {
+            let _ = exec_capture("taskkill", ["/F", "/T", "/PID", pid], null);
+        } else {
+            let _ = exec_capture("kill", ["-TERM", pid], null);
+        }
+    }
+    try {
+        if file_exists(pid_file) {
+            file_delete(pid_file);
+        }
+    } catch (_e) {}
+    return errors.ok_result(true);
+}
+
+public fn start_cloudflare_tunnel(port: int, share_token: string, state_dir: string) -> map {
+    let tok = string(share_token).trim();
+    if tok == "" {
+        return errors.err_result(errors.make("E_TUNNEL_TOKEN", "missing share token"));
+    }
+    let _ = dir_create(state_dir);
+    let _ = stop_cloudflare_tunnel(state_dir);
+    let bin_res = find_or_install_cloudflared(state_dir + "/bin");
+    if not errors.is_ok_result(bin_res) {
+        return bin_res;
+    }
+    let bin = string(bin_res["value"]);
+    let err_log = state_dir + "/cloudflared.log";
+    let out_log = state_dir + "/cloudflared_out.log";
+    let pid_file = state_dir + "/cloudflared.pid";
+    try {
+        if file_exists(err_log) { file_delete(err_log); }
+        if file_exists(out_log) { file_delete(out_log); }
+    } catch (_e) {}
+
+    let local_url = "http://127.0.0.1:" + string(port);
+    if cf_is_windows() {
+        let ps = "$p = Start-Process -FilePath $env:CF_BIN -ArgumentList @('tunnel','--no-autoupdate','--url',$env:CF_URL) -WindowStyle Hidden -PassThru -RedirectStandardError $env:CF_ERR -RedirectStandardOutput $env:CF_OUT; [System.IO.File]::WriteAllText($env:CF_PID, [string]$p.Id)";
+        let sr = spawn_process("powershell", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps], {
+            "hidden": true,
+            "detached": true,
+            "env": {
+                "CF_BIN": bin.replace("/", "\\"),
+                "CF_URL": local_url,
+                "CF_ERR": err_log.replace("/", "\\"),
+                "CF_OUT": out_log.replace("/", "\\"),
+                "CF_PID": pid_file.replace("/", "\\"),
+            },
+        });
+        if sr.is_err() {
+            return errors.err_result(errors.make("E_TUNNEL_SPAWN", "failed to start cloudflared", string(sr.unwrap_err())));
+        }
+    } else {
+        let sh_cmd = "\"$CF_BIN\" tunnel --no-autoupdate --url \"$CF_URL\" > \"$CF_OUT\" 2> \"$CF_ERR\" & echo $! > \"$CF_PID\"";
+        let sr = spawn_process("sh", ["-c", sh_cmd], {
+            "hidden": true,
+            "detached": true,
+            "env": {
+                "CF_BIN": bin,
+                "CF_URL": local_url,
+                "CF_ERR": err_log,
+                "CF_OUT": out_log,
+                "CF_PID": pid_file,
+            },
+        });
+        if sr.is_err() {
+            return errors.err_result(errors.make("E_TUNNEL_SPAWN", "failed to start cloudflared", string(sr.unwrap_err())));
+        }
+    }
+
+    let found_url = "";
+    let waited = 0;
+    while waited < 22000 {
+        let combined = "";
+        if file_exists(err_log) {
+            let r1 = read_file(err_log);
+            if r1.is_ok() {
+                combined = combined + string(r1.unwrap()) + "\n";
+            }
+        }
+        if file_exists(out_log) {
+            let r2 = read_file(out_log);
+            if r2.is_ok() {
+                combined = combined + string(r2.unwrap()) + "\n";
+            }
+        }
+        found_url = extract_trycloudflare_url(combined);
+        if found_url != "" {
+            break;
+        }
+        sleep_ms(250);
+        waited += 250;
+    }
+
+    if found_url == "" {
+        let tail_err = "";
+        if file_exists(err_log) {
+            let r3 = read_file(err_log);
+            if r3.is_ok() {
+                tail_err = string(r3.unwrap()).trim();
+                if len(tail_err) > 220 {
+                    tail_err = tail_err.slice(len(tail_err) - 220, len(tail_err));
+                }
+            }
+        }
+        let _ = stop_cloudflare_tunnel(state_dir);
+        let detail = if tail_err != "" {
+            tail_err } else {
+            "Timed out waiting for trycloudflare.com URL (check internet connection)."
+        };
+        return errors.err_result(errors.make("E_TUNNEL_TIMEOUT", detail));
+    }
+
+    let pid_val = "";
+    if file_exists(pid_file) {
+        let rp = read_file(pid_file);
+        if rp.is_ok() {
+            pid_val = string(rp.unwrap()).trim();
+        }
+    }
+    let full_link = found_url + "/?token=" + tok;
+    return errors.ok_result({
+        "url": found_url,
+        "link": full_link,
+        "pid": pid_val,
+        "port": port,
+    });
 }

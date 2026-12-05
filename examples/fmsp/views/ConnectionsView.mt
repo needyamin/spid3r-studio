@@ -88,6 +88,71 @@ public fn ConnectionsView() -> map {
         }));
     }
 
+    // Free Cloudflare Quick Tunnel (Worldwide HTTPS transfer link)
+    let tunnel_link = string(state.get_or("tunnel_link", ""));
+    let tunnel_busy = state.get_or("tunnel_loading", false) == true;
+    let tunnel_status = if tunnel_link != "" {
+        "Public Live"
+    } elif tunnel_busy {
+        "Connecting…"
+    } else {
+        "Free Quick Tunnel"
+    };
+    kids.push(section_head("Cloudflare Tunnel (Worldwide)", tunnel_status));
+    let cf_sub = if tunnel_link != "" {
+        tunnel_link
+    } elif tunnel_busy {
+        "Establishing secure *.trycloudflare.com link (downloads cloudflared on first run)…"
+    } else {
+        "Open a free public link so anyone worldwide can upload & download files"
+    };
+    let cf_row = ui.row([
+        ui.node("span", {
+            "cls": "fmsp-icon-tile fmsp-doc",
+            "role": "img",
+            "aria_label": "Cloudflare Tunnel"
+        }, [ui.text("🌐", "body")]),
+        ui.column([
+            ui.text("Tunnel for Transfer Files", "title"),
+            ui.text(cf_sub, if tunnel_link != "" {
+                "mono" } else {
+                "caption"
+            }),
+        ], {
+            "gap": 2
+        }),
+    ], {
+        "gap": 12
+    });
+    if tunnel_link != "" {
+        kids.push(ui.card([
+            cf_row,
+            ui.row([
+                ui.button("Open", "tunnel_open", "primary"),
+                ui.button("Copy Link", "tunnel_copy", "secondary"),
+                ui.button("Stop Tunnel", "tunnel_stop", "danger"),
+            ], {
+                "gap": 8
+            }),
+        ], {
+            "padding": 14
+        }));
+    } elif tunnel_busy {
+        kids.push(ui.card([
+            cf_row,
+            ui.spinner(20, "Opening Cloudflare Tunnel…"),
+        ], {
+            "padding": 14
+        }));
+    } else {
+        kids.push(ui.card([
+            cf_row,
+            ui.button("🌐 Tunnel for Transfer Files", "tunnel_start", "primary"),
+        ], {
+            "padding": 14
+        }));
+    }
+
     // Saved FTP Services
     kids.push(section_head("FTP Servers", string(visible.len()) + " saved"));
     if visible.len() == 0 {

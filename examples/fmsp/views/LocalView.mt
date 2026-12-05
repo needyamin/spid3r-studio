@@ -25,6 +25,8 @@ public fn LocalView() -> map {
     let sort_key = string(state.get_or("local_sort_key", "name"));
     let sort_asc = state.get_or("local_sort_asc", true) == true;
     let share_link = string(state.get_or("share_link", ""));
+    let tunnel_link = string(state.get_or("tunnel_link", ""));
+    let tunnel_busy = state.get_or("tunnel_loading", false) == true;
     let clip_path = string(state.get_or("clip_path", ""));
     let clip_paths = state.get_list("clip_paths");
     let clip_mode = string(state.get_or("clip_mode", ""));
@@ -189,6 +191,16 @@ public fn LocalView() -> map {
             "share_stop" } else {
             "share_start"
         }, "", share_link != ""),
+        side_item("🌐", "Cloudflare Tunnel", if tunnel_link != "" {
+            "Live"
+        } elif tunnel_busy {
+            "…"
+        } else {
+            ""
+        }, if tunnel_link != "" {
+            "tunnel_stop" } else {
+            "tunnel_start"
+        }, "", tunnel_link != ""),
     ];
     left_kids.push(ui.column(net_items, {
         "cls": "fmsp-side-group", "gap": 2
@@ -206,6 +218,32 @@ public fn LocalView() -> map {
                 ], {
                     "gap": 6
                 }),
+            ], {
+                "padding": 10
+            })
+        );
+    }
+
+    if tunnel_link != "" {
+        left_kids.push(
+            ui.card([
+                ui.text("Cloudflare Tunnel Live", "title"),
+                ui.text(tunnel_link, "mono"),
+                ui.row([
+                    ui.button("Open", "tunnel_open", "primary"),
+                    ui.button("Copy", "tunnel_copy", "secondary"),
+                    ui.button("Stop", "tunnel_stop", "danger"),
+                ], {
+                    "gap": 6
+                }),
+            ], {
+                "padding": 10
+            })
+        );
+    } elif tunnel_busy {
+        left_kids.push(
+            ui.card([
+                ui.spinner(18, "Opening Cloudflare Tunnel…"),
             ], {
                 "padding": 10
             })

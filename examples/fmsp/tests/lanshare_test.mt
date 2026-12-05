@@ -219,6 +219,18 @@ fn main() -> int {
         dir_remove(share_dir);
     } catch (_e) {}
 
+    // 7. Cloudflare Quick Tunnel URL extraction helper
+    let sample_log = "2026-12-05T13:40:00Z INF Requesting new quick Tunnel on trycloudflare.com...\n"
+        + "2026-12-05T13:40:01Z INF https://api.trycloudflare.com checking edge\n"
+        + "2026-12-05T13:40:02Z INF +--------------------------------------------------------------------------------------------+\n"
+        + "2026-12-05T13:40:02Z INF |  Your quick Tunnel has been created! Visit it at:                                          |\n"
+        + "2026-12-05T13:40:02Z INF |  https://copper-river-alpha-912.trycloudflare.com                                          |\n";
+    check(
+        ls.extract_trycloudflare_url(sample_log) == "https://copper-river-alpha-912.trycloudflare.com",
+        "extract_trycloudflare_url extracts quick tunnel URL and skips api.trycloudflare.com"
+    );
+    check(ls.extract_trycloudflare_url("no tunnel here") == "", "extract_trycloudflare_url returns empty when absent");
+
     println("lanshare passed: " + string(pass_n) + "  failed: " + string(fail_n));
     return if fail_n > 0 {
         1 } else {
