@@ -129,7 +129,9 @@ public fn verify_flat_bundle(flat: string, workdir: string) -> int {
     if not fs.write_checked(tmp, flat) {
         return 1;
     }
-    let r = exec_capture("spid3r", ["check", "--deny-warnings", tmp], null);
+    let gate_args = ["check", "--deny-warnings", "--allow", "builtin-shadow"];
+    gate_args.push(tmp);
+    let r = exec_capture("spid3r", gate_args, null);
     let _rm = remove_file(tmp);
     if r.is_err() {
         println("error: spid3r check failed to run: " + string(r.unwrap_err()));

@@ -51,8 +51,19 @@ fn first_positional(args: list) -> string {
     return "";
 }
 
+// Strict-check argv. Spid3r >= 1.5.6 adds a `builtin-shadow` lint that fires on the
+// framework's public API by design (`State.set`, `Storage.set`, `Components.list`), so
+// that one lint is silenced while every other warning still fails the gate.
+fn strict_check_args(files: list) -> list {
+    let args = ["check", "--deny-warnings", "--allow", "builtin-shadow"];
+    for f in files {
+        args.push(string(f));
+    }
+    return args;
+}
+
 fn check_single_file(p: string) -> bool {
-    let r = exec_capture("spid3r", ["check", "--deny-warnings", p], null);
+    let r = exec_capture("spid3r", strict_check_args([p]), null);
     if r.is_err() {
         println("error checking " + p + ": " + string(r.unwrap_err()));
         return false;
@@ -69,10 +80,7 @@ fn check_files(files: list) -> bool {
     if files.len() == 0 {
         return true;
     }
-    let args = ["check", "--deny-warnings"];
-    for f in files {
-        args.push(string(f));
-    }
+    let args = strict_check_args(files);
     let r = exec_capture("spid3r", args, null);
     if r.is_ok() {
         let m = r.unwrap();

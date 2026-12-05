@@ -195,7 +195,9 @@ public fn compile_and_diagnose_project(appdir: string = "") {
                 continue;
             }
             checked_n += 1;
-            let m = jobs.run_spid3r_with_path(tgt, ["check", "--deny-warnings", sf]);
+            let gate_args = ["check", "--deny-warnings", "--allow", "builtin-shadow"];
+            gate_args.push(sf);
+            let m = jobs.run_spid3r_with_path(tgt, gate_args);
             jobs.append_exec_logs(m);
             let out = string(m["stdout"]) + "\n" + string(m["stderr"]);
             combined_out += out + "\n";
@@ -287,7 +289,9 @@ public fn run_project_tests(appdir: string = "") {
                 if not (sf.ends_with(".mt")) {
                     continue;
                 }
-                let m = jobs.run_spid3r_with_path(tgt, ["check", "--deny-warnings", sf]);
+                let gate_args = ["check", "--deny-warnings", "--allow", "builtin-shadow"];
+                gate_args.push(sf);
+                let m = jobs.run_spid3r_with_path(tgt, gate_args);
                 jobs.append_exec_logs(m);
                 combined_out += string(m["stdout"]) + "\n" + string(m["stderr"]) + "\n";
                 if int(m["code"]) != 0 {

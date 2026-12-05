@@ -742,9 +742,23 @@ public fn studio_app() {
     } else {
         ""
     };
+    // A-48: the WebView shell must never blanket-enable CORS. The iOS Wi-Fi transfer
+    // server (StudioLanServer) legitimately answers cross-origin requests from the app's
+    // own page, so CORS headers are allowed only after that class declaration.
+    let in_lan_server = false;
+    let corsi_outside_lan = false;
+    for ln in ios_app_s.split("\n") {
+        let s = string(ln);
+        if s.contains("class StudioLanServer") {
+            in_lan_server = true;
+        }
+        if s.contains("Access-Control-Allow-Origin") and not in_lan_server {
+            corsi_outside_lan = true;
+        }
+    }
     check_ok(
-        ios_app_s.contains("WKNavigationDelegate") and not ios_app_s.contains("Access-Control-Allow-Origin"),
-        "A-48 iOS App.swift enforces WKNavigationDelegate and drops wildcard CORS"
+        ios_app_s.contains("WKNavigationDelegate") and not corsi_outside_lan,
+        "A-48 iOS App.swift enforces WKNavigationDelegate and keeps CORS inside the LAN server only"
     );
     check_ok(
         file_exists(smoke + "/build/ios/SmokeApp/Sources/SmokeApp/Resources/app/assets/badge.svg"),
