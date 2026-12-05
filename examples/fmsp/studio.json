@@ -1,10 +1,10 @@
 {
   "name": "FMSP",
   "bundleID": "sh.appstudio.fmsp",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "entry": "main.mt",
   "architecture": "mvc",
-  "icon": "assets/logo.svg",
+  "icon": "assets/icon.png",
   "theme": {
     "mode": "light",
     "primary": "#007AFF"

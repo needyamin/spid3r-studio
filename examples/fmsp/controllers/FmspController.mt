@@ -557,6 +557,10 @@ public fn on_conn_add_close(_ev) {
 // ---------------------------------------------------------------------
 
 public fn on_share_start(_ev) {
+    if active_svc != null and not active_svc.has_native_fs() {
+        toast("Start Wi-Fi Transfer from desktop FMSP, then open that link in Safari on iPhone.", "info");
+        return;
+    }
     let existing = string(state.get_or("share_link", ""));
     if existing != "" {
         toast("Sharing is already active", "info");
