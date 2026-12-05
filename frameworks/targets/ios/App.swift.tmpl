@@ -52,7 +52,7 @@ private struct StudioWebView: UIViewRepresentable {
 }
 
 @MainActor
-private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UIDocumentInteractionControllerDelegate {
     static let shared = StudioNativeBridge()
 
     private weak var webView: WKWebView?
@@ -60,6 +60,7 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
     private var pendingDeepLinks: [String] = []
     private let serviceId: String = Bundle.main.bundleIdentifier ?? "appstudio.default"
     private var lanServer: StudioLanServer?
+    private var docController: UIDocumentInteractionController?
 
     func attach(webView: WKWebView) {
         self.webView = webView
@@ -240,6 +241,7 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
         case "lan_share_stop":
             lanServer?.stop()
             lanServer = nil
+            UIApplication.shared.isIdleTimerDisabled = false
             sendCallback(id: reqId, payload: ["ok": true])
         case "ios_fs_list":
             let rel = (payload["path"] as? String) ?? ""
@@ -261,6 +263,9 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
         case "ios_fs_delete":
             let rel = (payload["path"] as? String) ?? ""
             sendCallback(id: reqId, payload: iosFsDelete(relPath: rel))
+        case "ios_open_file":
+            let rel = (payload["path"] as? String) ?? ""
+            sendCallback(id: reqId, payload: iosOpenFileNative(relPath: rel))
         default:
             sendCallback(id: reqId, payload: ["ok": false, "error": "unknown native action"])
         }
@@ -611,6 +616,33 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
         }
     }
 
+    private func iosOpenFileNative(relPath: String) -> [String: Any] {
+        guard let resolved = safeIosURL(relPath: relPath), !resolved.cleanRel.isEmpty,
+              FileManager.default.fileExists(atPath: resolved.target.path) else {
+            return ["ok": false, "error": "file not found"]
+        }
+        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+              let root = scene.windows.first?.rootViewController else {
+            return ["ok": false, "error": "no active iOS window"]
+        }
+        let ctrl = UIDocumentInteractionController(url: resolved.target)
+        ctrl.delegate = self
+        self.docController = ctrl
+        if !ctrl.presentPreview(animated: true) {
+            let rect = CGRect(x: root.view.bounds.midX, y: root.view.bounds.midY, width: 1, height: 1)
+            ctrl.presentOpenInMenu(from: rect, in: root.view, animated: true)
+        }
+        return ["ok": true]
+    }
+
+    func documentInteractionControllerViewControllerForPreview(_ controller: UIDocumentInteractionController) -> UIViewController {
+        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+           let root = scene.windows.first?.rootViewController {
+            return root
+        }
+        return UIViewController()
+    }
+
     private func notifyWebFSChanged() {
         guard let wv = webView else { return }
         wv.evaluateJavaScript(
@@ -643,6 +675,7 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
             Task { @MainActor in
                 guard let self else { return }
                 if ok {
+                    UIApplication.shared.isIdleTimerDisabled = true
                     self.sendCallback(id: reqId, payload: [
                         "ok": true,
                         "link": srv.link,
@@ -651,6 +684,7 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
                     ])
                 } else {
                     self.lanServer = nil
+                    UIApplication.shared.isIdleTimerDisabled = false
                     self.sendCallback(id: reqId, payload: [
                         "ok": false,
                         "error": errMsg.isEmpty ? "failed to start Wi-Fi Transfer server" : errMsg,
@@ -794,7 +828,7 @@ private final class StudioLanServer: @unchecked Sendable {
     }
 
     init(rootURL: URL, token: String, onChange: @escaping @Sendable () -> Void = {}) {
-        self.rootURL = rootURL.standardizedFileURL
+        self.rootURL = rootURL.resolvingSymlinksInPath().standardizedFileURL
         self.token = token
         self.onChange = onChange
     }
@@ -899,10 +933,10 @@ private final class StudioLanServer: @unchecked Sendable {
 
     private func handle(connection: NWConnection) {
         connection.start(queue: queue)
-        readRequest(connection: connection, buffer: Data())
+        readHeaders(connection: connection, buffer: Data())
     }
 
-    private func readRequest(connection: NWConnection, buffer: Data) {
+    private func readHeaders(connection: NWConnection, buffer: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             guard let self else { return }
             if error != nil {
@@ -916,36 +950,65 @@ private final class StudioLanServer: @unchecked Sendable {
             let sep = Data("\r\n\r\n".utf8)
             if let range = buf.range(of: sep) {
                 let headData = buf.subdata(in: 0..<range.lowerBound)
-                let bodySoFar = buf.subdata(in: range.upperBound..<buf.count)
+                let bodySoFar = Data(buf[range.upperBound..<buf.count])
                 let headStr = String(data: headData, encoding: .utf8) ?? ""
                 let lines = headStr.components(separatedBy: "\r\n")
                 var contentLen = 0
+                var wantsContinue = false
                 for line in lines.dropFirst() {
                     if let colon = line.firstIndex(of: ":") {
                         let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                        let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
                         if k == "content-length" {
-                            let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
                             contentLen = Int(v) ?? 0
+                        } else if k == "expect" && v.lowercased().contains("100-continue") {
+                            wantsContinue = true
                         }
                     }
                 }
-                if contentLen > 67_108_864 {
+                if contentLen > 134_217_728 {
                     self.sendText(connection, status: 413, body: "Payload Too Large")
                     return
                 }
-                if bodySoFar.count < contentLen && !isComplete {
-                    self.readRequest(connection: connection, buffer: buf)
+                if bodySoFar.count >= contentLen || isComplete {
+                    self.dispatch(connection: connection, lines: lines, body: Data(bodySoFar.prefix(contentLen)))
                     return
                 }
-                let body = bodySoFar.prefix(contentLen)
-                self.dispatch(connection: connection, lines: lines, body: Data(body))
+                if wantsContinue {
+                    connection.send(content: Data("HTTP/1.1 100 Continue\r\n\r\n".utf8), completion: .idempotent)
+                }
+                self.readBody(connection: connection, lines: lines, body: bodySoFar, expected: contentLen)
                 return
             }
             if isComplete || buf.count > 32768 {
                 connection.cancel()
                 return
             }
-            self.readRequest(connection: connection, buffer: buf)
+            self.readHeaders(connection: connection, buffer: buf)
+        }
+    }
+
+    private func readBody(connection: NWConnection, lines: [String], body: Data, expected: Int) {
+        let remaining = expected - body.count
+        if remaining <= 0 {
+            dispatch(connection: connection, lines: lines, body: Data(body.prefix(expected)))
+            return
+        }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: min(remaining, 262_144)) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            if error != nil {
+                connection.cancel()
+                return
+            }
+            var next = body
+            if let d = data, !d.isEmpty {
+                next.append(d)
+            }
+            if next.count >= expected || isComplete {
+                self.dispatch(connection: connection, lines: lines, body: Data(next.prefix(expected)))
+                return
+            }
+            self.readBody(connection: connection, lines: lines, body: next, expected: expected)
         }
     }
 
@@ -1121,8 +1184,7 @@ private final class StudioLanServer: @unchecked Sendable {
     }
 
     private func handleUpload(connection: NWConnection, relDir: String, rawName: String, body: Data) {
-        let decoded = rawName.removingPercentEncoding ?? rawName
-        let cleanName = decoded.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "..", with: "_")
+        let cleanName = rawName.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "..", with: "_")
         guard !cleanName.isEmpty,
               let dir = safeURL(for: relDir) else {
             sendJSON(connection, status: 400, obj: ["ok": false, "error": "invalid upload target"])
@@ -1223,6 +1285,8 @@ private final class StudioLanServer: @unchecked Sendable {
         head += "Content-Type: \(contentType)\r\n"
         head += "Content-Length: \(body.count)\r\n"
         head += "Access-Control-Allow-Origin: *\r\n"
+        head += "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+        head += "Access-Control-Allow-Headers: Content-Type, X-FMSP-Token\r\n"
         head += "Cache-Control: no-store\r\n"
         for (k, v) in extraHeaders {
             head += "\(k): \(v)\r\n"
@@ -1230,8 +1294,10 @@ private final class StudioLanServer: @unchecked Sendable {
         head += "Connection: close\r\n\r\n"
         var out = Data(head.utf8)
         out.append(body)
-        connection.send(content: out, completion: .contentProcessed { _ in
-            connection.cancel()
+        connection.send(content: out, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] _ in
+            self?.queue.asyncAfter(deadline: .now() + 0.25) {
+                connection.cancel()
+            }
         })
     }
 
@@ -1406,11 +1472,24 @@ private final class StudioLanServer: @unchecked Sendable {
             r.append(main,sz,makeActs(e));l.append(r);
           });root.append(l);
         }
+        async function apiPost(url, body){
+          const st=document.getElementById('stRight');
+          try{
+            const r=await fetch(url,{method:'POST',body:body});
+            const j=await r.json().catch(()=>({ok:r.ok,error:'HTTP '+r.status}));
+            if(!r.ok||!j.ok){st.textContent='Error: '+(j.error||('HTTP '+r.status));alert('Action failed: '+(j.error||('HTTP '+r.status)));return false;}
+            return true;
+          }catch(err){
+            st.textContent='Connection lost — keep FMSP open on iPhone';
+            alert('Lost connection to iPhone. Keep the FMSP app open on your iPhone screen while using Wi-Fi Transfer.');
+            return false;
+          }
+        }
         function makeActs(e){
           const a=document.createElement('div');a.className='acts';
           const b1=document.createElement('button');b1.className='btn sec';b1.textContent=e.is_dir?'Open':'View';b1.onclick=()=>e.is_dir?load(e.path):openFile(e);
-          const b2=document.createElement('button');b2.className='btn sec';b2.textContent='Rename';b2.onclick=async()=>{const n=prompt('Rename to:',e.name);if(!n||n===e.name)return;await fetch('/api/rename'+q(e.path)+'&to='+encodeURIComponent(n),{method:'POST'});load(cur);};
-          const b3=document.createElement('button');b3.className='btn del';b3.textContent='Delete';b3.onclick=async()=>{if(!confirm('Delete '+e.name+'?'))return;await fetch('/api/delete'+q(e.path),{method:'POST'});load(cur);};
+          const b2=document.createElement('button');b2.className='btn sec';b2.textContent='Rename';b2.onclick=async()=>{const n=prompt('Rename to:',e.name);if(!n||n===e.name)return;if(await apiPost('/api/rename'+q(e.path)+'&to='+encodeURIComponent(n)))load(cur);};
+          const b3=document.createElement('button');b3.className='btn del';b3.textContent='Delete';b3.onclick=async()=>{if(!confirm('Delete '+e.name+'?'))return;if(await apiPost('/api/delete'+q(e.path)))load(cur);};
           a.append(b1,b2,b3);return a;
         }
         async function openFile(e){
@@ -1430,21 +1509,22 @@ private final class StudioLanServer: @unchecked Sendable {
             document.getElementById('mSave').style.display='inline-flex';
           } else {body.innerHTML='<p><a class="btn" href="'+url+'" download>Download '+e.name+'</a></p>';}
         }
-        document.getElementById('mSave').onclick=async()=>{if(!editPath)return;const v=document.getElementById('mEdit').value;await fetch('/api/save'+q(editPath),{method:'POST',body:v});document.getElementById('stRight').textContent='Saved '+editPath;load(cur);};
+        document.getElementById('mSave').onclick=async()=>{if(!editPath)return;const v=document.getElementById('mEdit').value;if(await apiPost('/api/save'+q(editPath),v)){document.getElementById('stRight').textContent='Saved '+editPath;load(cur);}};
         document.getElementById('mClose').onclick=()=>document.getElementById('modal').classList.remove('on');
         document.getElementById('modal').onclick=ev=>{if(ev.target.id==='modal')ev.target.classList.remove('on');};
         document.querySelectorAll('.sitem').forEach(b=>b.onclick=()=>{document.querySelectorAll('.sitem').forEach(x=>x.classList.remove('on'));b.classList.add('on');flt=b.dataset.f;render();});
         document.getElementById('q').oninput=ev=>{search=ev.target.value.trim().toLowerCase();render();};
-        document.getElementById('vList').onclick=()=>{view='list';vList.classList.add('on');vGrid.classList.remove('on');render();};
-        document.getElementById('vGrid').onclick=()=>{view='grid';vGrid.classList.add('on');vList.classList.remove('on');render();};
+        const btnList=document.getElementById('vList'),btnGrid=document.getElementById('vGrid');
+        btnList.onclick=()=>{view='list';btnList.classList.add('on');btnGrid.classList.remove('on');render();};
+        btnGrid.onclick=()=>{view='grid';btnGrid.classList.add('on');btnList.classList.remove('on');render();};
         document.getElementById('upBtn').onclick=()=>{if(!cur)return;const i=cur.lastIndexOf('/');load(i>0?cur.slice(0,i):'');};
         document.getElementById('refBtn').onclick=()=>load(cur);
-        document.getElementById('mkBtn').onclick=async()=>{const n=prompt('New folder name:');if(!n)return;await fetch('/api/mkdir'+q(cur?cur+'/'+n:n),{method:'POST'});load(cur);};
-        document.getElementById('nfBtn').onclick=async()=>{const n=prompt('New file name (e.g. notes.txt):');if(!n)return;await fetch('/api/newfile'+q(cur?cur+'/'+n:n),{method:'POST',body:''});load(cur);};
+        document.getElementById('mkBtn').onclick=async()=>{const n=prompt('New folder name:');if(!n)return;if(await apiPost('/api/mkdir'+q(cur?cur+'/'+n:n)))load(cur);};
+        document.getElementById('nfBtn').onclick=async()=>{const n=prompt('New file name (e.g. notes.txt):');if(!n)return;if(await apiPost('/api/newfile'+q(cur?cur+'/'+n:n),''))load(cur);};
         async function uploadFiles(files){
-          const st=document.getElementById('stRight');
-          for(let i=0;i<files.length;i++){const f=files[i];st.textContent='Uploading '+(i+1)+'/'+files.length+': '+f.name;await fetch('/upload/'+encodeURIComponent(f.name)+q(cur),{method:'POST',body:f});}
-          st.textContent='Uploaded '+files.length+' file(s)';load(cur);
+          const st=document.getElementById('stRight');let okCount=0;
+          for(let i=0;i<files.length;i++){const f=files[i];st.textContent='Uploading '+(i+1)+'/'+files.length+': '+f.name;if(await apiPost('/upload/'+encodeURIComponent(f.name)+q(cur),f))okCount++;}
+          if(okCount>0){st.textContent='Uploaded '+okCount+' file(s)';load(cur);}
         }
         document.getElementById('up').onchange=async ev=>{await uploadFiles(ev.target.files);ev.target.value='';};
         const drop=document.getElementById('drop');

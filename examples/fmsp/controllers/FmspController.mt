@@ -840,13 +840,8 @@ public fn on_share_native_started(ev) {
     state.set("share_link", link);
     state.set("share_port", port);
     state.set("share_dir", "ios://Documents/FMSP");
-    toast("Wi-Fi Transfer live: " + link, "success");
+    toast("Wi-Fi Transfer live — open on PC/Mac while keeping FMSP open: " + link, "success");
     ios_native_call("ios_fs_list", json_write({"path": ""}), "ios_fs_listed");
-    try {
-        br.open_url(link);
-    } catch (_e) {
-        let _ = _e;
-    }
     sync_state();
 }
 
@@ -1142,6 +1137,12 @@ fn open_local_path(raw_path: string) {
                 return;
             }
         }
+        let nm = entry_model.base_name(path);
+        let vk = entry_model.viewer_kind(nm);
+        if vk == "video" or vk == "audio" or vk == "pdf" or vk == "binary" {
+            ios_native_call("ios_open_file", json_write({"path": path}), "ios_fs_op_done");
+            return;
+        }
         ios_native_call("ios_fs_read_file", json_write({"path": path}), "ios_fs_opened");
         return;
     }
@@ -1185,30 +1186,13 @@ fn open_local_path(raw_path: string) {
         }
         return;
     }
-    if vkind == "video" {
-        state.set("viewer_path", path);
-        state.set("viewer_kind", "video");
-        let murl = build_media_url(path);
-        let b64 = "";
-        let br_res = active_svc.read_file_base64(path, 16777216);
-        if errors.is_ok_result(br_res) {
-            b64 = string(br_res["value"]);
+    if vkind == "video" or vkind == "audio" {
+        let res = active_svc.open_with_system(path);
+        if errors.is_ok_result(res) {
+            toast("Opened " + name + " in default app", "success");
+        } else {
+            toast(res["error"].message, "danger");
         }
-        state.set("viewer_media_url", murl);
-        mount_media_js("video", murl, b64, share.guess_mime(name));
-        return;
-    }
-    if vkind == "audio" {
-        state.set("viewer_path", path);
-        state.set("viewer_kind", "audio");
-        let murl = build_media_url(path);
-        let b64 = "";
-        let br_res = active_svc.read_file_base64(path, 16777216);
-        if errors.is_ok_result(br_res) {
-            b64 = string(br_res["value"]);
-        }
-        state.set("viewer_media_url", murl);
-        mount_media_js("audio", murl, b64, share.guess_mime(name));
         return;
     }
     if vkind == "pdf" {
