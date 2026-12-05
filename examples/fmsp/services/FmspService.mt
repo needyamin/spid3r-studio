@@ -1,0 +1,892 @@
+// workspace/fmsp/services/FmspService.mt
+// Business logic: saved connection CRUD plus remote FTP operations
+// (via the vendored netstack package) and local filesystem operations.
+
+import "studio/Errors" as errors;
+import "studio/EventBus" as bus;
+import "studio/Log" as logger;
+import "config/AppConfig" as cfg;
+import "models/Connection" as conn_model;
+import "models/FileEntry" as entry_model;
+
+import "netstack/lib" as ns;
+
+public class FmspService {
+    private let repo;
+    private let cache;
+    private let caps;
+
+    fn new (backing_repo, cache_store) {
+        self.repo = backing_repo;
+        self.cache = cache_store;
+        self.caps = null;
+    }
+
+    // ------------------------------------------------------------------
+    // Saved connections
+    // ------------------------------------------------------------------
+
+    public fn all_connections(self) -> list {
+        return self.cache.remember(
+            "conns:all",
+            cfg.CACHE_TTL_MS,
+            ["conns"],
+            () => self.repo.list_all()
+        );
+    }
+
+    public fn find_connection(self, id: string) -> any {
+        for c in self.all_connections() {
+            if string(c["id"]) == id {
+                return c;
+            }
+        }
+        return null;
+    }
+
+    public fn save_connection(self, draft: map, editing_id: string = "") -> map {
+        let port_txt = "";
+        if draft.has("port") {
+            port_txt = string(draft["port"]);
+        }
+        let vr = conn_model.validate_connection_input(
+            string(draft["label"]),
+            string(draft["host"]),
+            port_txt,
+            string(draft["user"]),
+            string(draft["pass"])
+        );
+        if not errors.is_ok_result(vr) {
+            return vr;
+        }
+        let clean = vr["value"];
+        let all = self.repo.list_all();
+        let entry = conn_model.make_connection(if editing_id != "" {
+            editing_id } else {
+            self.repo.next_id()
+        }, string(clean["label"]), string(clean["host"]), int(clean["port"]), string(clean["user"]), string(clean["pass"]));
+        if editing_id != "" {
+            let updated = [];
+            for c in all {
+                if string(c["id"]) == editing_id {
+                    updated.push(entry);
+                } else {
+                    updated.push(c);
+                }
+            }
+            self.repo.save_all(updated);
+        } else {
+            all.push(entry);
+            self.repo.save_all(all);
+        }
+        self.cache.invalidate_tag("conns");
+        bus.emit("conns:changed", {
+            "action": "save", "id": entry["id"]
+        });
+        logger.info("fmsp", "connection saved", {
+            "id": entry["id"]
+        });
+        return errors.ok_result(entry);
+    }
+
+    public fn delete_connection(self, id: string) -> bool {
+        let all = self.repo.list_all();
+        let kept = [];
+        let removed = false;
+        for c in all {
+            if string(c["id"]) == id {
+                removed = true;
+            } else {
+                kept.push(c);
+            }
+        }
+        if not removed {
+            return false;
+        }
+        self.repo.save_all(kept);
+        self.cache.invalidate_tag("conns");
+        bus.emit("conns:changed", {
+            "action": "delete", "id": id
+        });
+        return true;
+    }
+
+    // ------------------------------------------------------------------
+    // Capabilities
+    // ------------------------------------------------------------------
+
+    /// Probe the transfer engine once. On web/WASM targets exec_capture is
+    /// unavailable, so the probe returns an actionable error instead of crashing.
+    public fn capabilities(self) -> map {
+        if self.caps != null {
+            return self.caps;
+        }
+        let res = null;
+        try {
+            res = ns.ft_capabilities();
+        } catch (e) {
+            self.caps = {
+                "ftp": false,
+                "error": "FTP engine needs a native desktop build (" + string(e) + ")",
+            };
+            return self.caps;
+        }
+        if res.is_err() {
+            self.caps = {
+                "ftp": false, "error": string(res.unwrap_err())
+            };
+            return self.caps;
+        }
+        let m = res.unwrap();
+        self.caps = {
+            "ftp": m.has("ftp") and m["ftp"] == true
+        };
+        return self.caps;
+    }
+
+    fn transfer_opts(self, conn: map) -> map {
+        let _ = self;
+        let _ = conn;
+        return ns.ft_default_opts();
+    }
+
+    fn guard_engine(self) -> map {
+        let caps = self.capabilities();
+        if caps.has("error") {
+            return errors.err_result(errors.make("engine", string(caps["error"])));
+        }
+        return errors.ok_result(caps);
+    }
+
+    // ------------------------------------------------------------------
+    // Remote operations (FTP via netstack)
+    // ------------------------------------------------------------------
+
+    fn target_for(self, conn: map, remote_path: string) -> map {
+        let _ = self;
+        return conn_model.build_target(conn, remote_path);
+    }
+
+    public fn list_remote(self, conn: map, remote_path: string) -> map {
+        let g = self.guard_engine();
+        if not errors.is_ok_result(g) {
+            return g;
+        }
+        let tr = self.target_for(conn, remote_path);
+        if not errors.is_ok_result(tr) {
+            return tr;
+        }
+        let res = null;
+        try {
+            res = ns.ft_list_remote(tr["value"], self.transfer_opts(conn));
+        } catch (e) {
+            return errors.err_result(errors.make("remote", "listing failed", string(e)));
+        }
+        if res.is_err() {
+            return errors.err_result(
+                errors.make("remote", "listing failed", string(res.unwrap_err()))
+            );
+        }
+        let raw_entries = res.unwrap()["entries"];
+        let out = [];
+        for e in raw_entries {
+        let item = entry_model.from_remote(e, remote_path);
+        if not item.has("skipped") {
+            out.push(item);
+        }
+    }
+        return errors.ok_result(entry_model.sort_entries(out));
+    }
+
+    public fn mkdir_remote(self, conn: map, remote_path: string) -> map {
+        let g = self.guard_engine();
+        if not errors.is_ok_result(g) {
+            return g;
+        }
+        let tr = self.target_for(conn, remote_path);
+        if not errors.is_ok_result(tr) {
+            return tr;
+        }
+        try {
+            return self.wrap_op(
+                "mkdir",
+                ns.ft_mkdir(tr["value"], self.transfer_opts(conn))
+            );
+        } catch (e) {
+            return errors.err_result(errors.make("remote", "mkdir failed", string(e)));
+        }
+    }
+
+    public fn delete_remote(self, conn: map, remote_path: string) -> map {
+        let g = self.guard_engine();
+        if not errors.is_ok_result(g) {
+            return g;
+        }
+        let tr = self.target_for(conn, remote_path);
+        if not errors.is_ok_result(tr) {
+            return tr;
+        }
+        try {
+            return self.wrap_op(
+                "delete",
+                ns.ft_delete(tr["value"], self.transfer_opts(conn))
+            );
+        } catch (e) {
+            return errors.err_result(errors.make("remote", "delete failed", string(e)));
+        }
+    }
+
+    public fn download_remote(self, conn: map, remote_path: string, local_path: string) -> map {
+        let g = self.guard_engine();
+        if not errors.is_ok_result(g) {
+            return g;
+        }
+        let tr = self.target_for(conn, remote_path);
+        if not errors.is_ok_result(tr) {
+            return tr;
+        }
+        try {
+            return self.wrap_op(
+                "download",
+                ns.ft_download(tr["value"], local_path, self.transfer_opts(conn))
+            );
+        } catch (e) {
+            return errors.err_result(errors.make("remote", "download failed", string(e)));
+        }
+    }
+
+    public fn upload_remote(self, conn: map, local_path: string, remote_path: string) -> map {
+        let g = self.guard_engine();
+        if not errors.is_ok_result(g) {
+            return g;
+        }
+        let tr = self.target_for(conn, remote_path);
+        if not errors.is_ok_result(tr) {
+            return tr;
+        }
+        try {
+            return self.wrap_op(
+                "upload",
+                ns.ft_upload(tr["value"], local_path, self.transfer_opts(conn))
+            );
+        } catch (e) {
+            return errors.err_result(errors.make("remote", "upload failed", string(e)));
+        }
+    }
+
+    /// Rename/move a remote entry. netstack has no rename primitive, so this
+    /// drives curl with RNFR/RNTO quotes directly.
+    public fn rename_remote(self, conn: map, old_path: string, new_path: string) -> map {
+        let g = self.guard_engine();
+        if not errors.is_ok_result(g) {
+            return g;
+        }
+        return self.ftp_rename(conn, old_path, new_path);
+    }
+
+    fn ftp_rename(self, conn: map, old_path: string, new_path: string) -> map {
+        if old_path.contains("\r") or old_path.contains("\n") or new_path.contains("\r") or new_path.contains("\n") {
+            return errors.err_result(errors.make("remote", "rename failed", "path contains a control character"));
+        }
+        let port = int(conn["port"]);
+        if port <= 0 {
+            port = 21;
+        }
+        let hostport = string(conn["host"]) + ":" + string(port);
+        let creds = "";
+        if string(conn["user"]) != "" {
+            creds = string(conn["user"]) + ":" + string(conn["pass"]);
+        }
+        let args = ["-sS", "--connect-timeout", string(int(cfg.TRANSFER_TIMEOUT_MS) / 1000)];
+        if creds != "" {
+            args.push("--user");
+            args.push(creds);
+        }
+        args.push("--quote");
+        args.push("RNFR " + old_path);
+        args.push("--quote");
+        args.push("RNTO " + new_path);
+        args.push("ftp://" + hostport + "/");
+        let r = null;
+        try {
+            r = ns.ft_resolve_curl(self.transfer_opts(conn));
+        } catch (e) {
+            return errors.err_result(errors.make("remote", "rename failed", string(e)));
+        }
+        if r.is_err() {
+            return errors.err_result(
+                errors.make("remote", "rename failed", string(r.unwrap_err()))
+            );
+        }
+        let curl = string(r.unwrap());
+        let out = null;
+        try {
+            out = exec_capture(curl, args, null);
+        } catch (e) {
+            return errors.err_result(errors.make("remote", "rename failed", string(e)));
+        }
+        if out.is_err() {
+            return errors.err_result(
+                errors.make("remote", "rename failed", string(out.unwrap_err()))
+            );
+        }
+        let m = out.unwrap();
+        if int(m["code"]) != 0 {
+            return errors.err_result(
+                errors.make("remote", "rename failed", string(m["stderr"]).trim())
+            );
+        }
+        return errors.ok_result({
+            "op": "rename", "from": old_path, "to": new_path
+        });
+    }
+
+    fn wrap_op(self, op_name: string, res) -> map {
+        let _ = self;
+        // netstack ft_* return builtin Results; convert to studio results.
+        if res.is_err() {
+            return errors.err_result(
+                errors.make("remote", op_name + " failed", string(res.unwrap_err()))
+            );
+        }
+        return errors.ok_result(res.unwrap());
+    }
+
+    // ------------------------------------------------------------------
+    // Local filesystem operations
+    // ------------------------------------------------------------------
+
+    public fn list_local(self, dir: string) -> map {
+        let _ = self;
+        let ld = list_dir(dir);
+        if ld.is_err() {
+            return errors.err_result(
+                errors.make("local", "cannot read directory", ld.unwrap_err())
+            );
+        }
+        let out = [];
+        for name in ld.unwrap() {
+            out.push(entry_model.from_local(string(name), dir));
+        }
+        return errors.ok_result(entry_model.sort_entries(out));
+    }
+
+    public fn local_mkdir(self, dir: string) -> map {
+        let _ = self;
+        let r = dir_create(dir);
+        if r.is_err() {
+            return errors.err_result(errors.make("local", "mkdir failed", r.unwrap_err()));
+        }
+        return errors.ok_result({
+            "op": "mkdir", "path": dir
+        });
+    }
+
+    public fn local_delete(self, path: string) -> map {
+        let _ = self;
+        if is_dir(path) {
+            let r = self.remove_dir_recursive(path);
+            if not errors.is_ok_result(r) {
+                return r;
+            }
+            return errors.ok_result({
+                "op": "delete", "path": path
+            });
+        }
+        let r = file_delete(path);
+        if r.is_err() {
+            return errors.err_result(
+                errors.make("local", "delete file failed", r.unwrap_err())
+            );
+        }
+        return errors.ok_result({
+            "op": "delete", "path": path
+        });
+    }
+
+    fn remove_dir_recursive(self, dir: string) -> map {
+        let ld = list_dir(dir);
+        if ld.is_ok() {
+            for child in ld.unwrap() {
+                let p = entry_model.join_path(dir, string(child));
+                if is_dir(p) {
+                    let sub = self.remove_dir_recursive(p);
+                    if not errors.is_ok_result(sub) {
+                        return sub;
+                    }
+                } else {
+                    let dr = file_delete(p);
+                    if dr.is_err() {
+                        return errors.err_result(
+                            errors.make("local", "delete child failed", dr.unwrap_err())
+                        );
+                    }
+                }
+            }
+        }
+        let r = dir_remove(dir);
+        if r.is_err() {
+            return errors.err_result(
+                errors.make("local", "delete folder failed", r.unwrap_err())
+            );
+        }
+        return errors.ok_result({
+            "op": "delete", "path": dir
+        });
+    }
+
+    /// Atomic rename/move for both files and folders via native rename().
+    public fn local_rename(self, old_path: string, new_path: string) -> map {
+        let _ = self;
+        if old_path == new_path {
+            return errors.err_result(
+                errors.make("local", "the new name is the same as the current name")
+            );
+        }
+        if file_exists(new_path) or is_dir(new_path) {
+            return errors.err_result(
+                errors.make("local", "an item with that name already exists")
+            );
+        }
+        let rr = rename(old_path, new_path);
+        if rr.is_err() {
+            // Cross-volume fallback for files: copy + delete.
+            if not is_dir(old_path) {
+                let cr = copy_file(old_path, new_path);
+                if cr.is_err() {
+                    return errors.err_result(
+                        errors.make("local", "rename failed", cr.unwrap_err())
+                    );
+                }
+                let dr = file_delete(old_path);
+                if dr.is_err() {
+                    return errors.err_result(
+                        errors.make("local", "copy created, but the original could not be removed", dr.unwrap_err())
+                    );
+                }
+                return errors.ok_result({
+                    "op": "rename", "from": old_path, "to": new_path
+                });
+            }
+            return errors.err_result(
+                errors.make("local", "rename failed", rr.unwrap_err())
+            );
+        }
+        return errors.ok_result({
+            "op": "rename", "from": old_path, "to": new_path
+        });
+    }
+
+    fn unique_dest_path(self, dest_dir: string, base: string) -> string {
+        let _ = self;
+        let cand = entry_model.join_path(dest_dir, base);
+        if not file_exists(cand) and not is_dir(cand) {
+            return cand;
+        }
+        let n = 1;
+        while n <= 999 {
+            let prefix = if n == 1 {
+                "Copy of " } else {
+                "Copy (" + string(n) + ") of "
+            };
+            let alt = entry_model.join_path(dest_dir, prefix + base);
+            if not file_exists(alt) and not is_dir(alt) {
+                return alt;
+            }
+            n += 1;
+        }
+        return entry_model.join_path(dest_dir, "Copy_" + base);
+    }
+
+    fn copy_dir_recursive(self, src: string, dst: string) -> map {
+        let mk = dir_create(dst);
+        if mk.is_err() {
+            return errors.err_result(errors.make("local", "cannot create folder", mk.unwrap_err()));
+        }
+        let ld = list_dir(src);
+        if ld.is_err() {
+            return errors.err_result(errors.make("local", "cannot read source folder", ld.unwrap_err()));
+        }
+        for child in ld.unwrap() {
+            let cname = string(child);
+            let sp = entry_model.join_path(src, cname);
+            let dp = entry_model.join_path(dst, cname);
+            if is_dir(sp) {
+                let sub = self.copy_dir_recursive(sp, dp);
+                if not errors.is_ok_result(sub) {
+                    return sub;
+                }
+            } else {
+                let cr = copy_file(sp, dp);
+                if cr.is_err() {
+                    return errors.err_result(errors.make("local", "copy file failed", cr.unwrap_err()));
+                }
+            }
+        }
+        return errors.ok_result({
+            "op": "copy", "from": src, "to": dst
+        });
+    }
+
+    /// Paste a copied or cut file/folder into dest_dir.
+    public fn local_paste(self, src_path: string, dest_dir: string, is_cut: bool) -> map {
+        let src = entry_model.normalize_path(src_path);
+        let ddir = entry_model.normalize_path(dest_dir);
+        if not file_exists(src) and not is_dir(src) {
+            return errors.err_result(errors.make("local", "source item no longer exists"));
+        }
+        if is_dir(src) and (ddir == src or ddir.starts_with(src + "/")) {
+            return errors.err_result(errors.make("local", "cannot paste a folder inside itself"));
+        }
+        let base = entry_model.base_name(src);
+        if base == "" {
+            return errors.err_result(errors.make("local", "invalid source path"));
+        }
+        if is_cut {
+            let target = entry_model.join_path(ddir, base);
+            if target == src {
+                return errors.ok_result({
+                    "op": "move", "from": src, "to": target
+                });
+            }
+            return self.local_rename(src, target);
+        }
+        let target = self.unique_dest_path(ddir, base);
+        if is_dir(src) {
+            return self.copy_dir_recursive(src, target);
+        }
+        return self.local_copy(src, target);
+    }
+
+    public fn local_duplicate(self, src_path: string) -> map {
+        let parent = entry_model.parent_path(src_path);
+        return self.local_paste(src_path, parent, false);
+    }
+
+    public fn local_copy(self, old_path: string, new_path: string) -> map {
+        let _ = self;
+        let cr = copy_file(old_path, new_path);
+        if cr.is_err() {
+            return errors.err_result(errors.make("local", "copy failed", cr.unwrap_err()));
+        }
+        return errors.ok_result({
+            "op": "copy", "from": old_path, "to": new_path
+        });
+    }
+
+    /// Read an image file as a base64 data URI (capped at 8 MB for instant UI rendering).
+    public fn read_image_data_url(self, path: string) -> map {
+        let _ = self;
+        let sr = file_size(path);
+        if sr.is_ok() and int(sr.unwrap()) > 8388608 {
+            return errors.err_result(errors.make("local", "image is larger than 8 MB; open with system app instead"));
+        }
+        let br = read_bytes(path);
+        if br.is_err() {
+            return errors.err_result(errors.make("local", "cannot read image", br.unwrap_err()));
+        }
+        let b64 = base64_encode(br.unwrap());
+        let mime = entry_model.image_mime(entry_model.base_name(path));
+        return errors.ok_result("data:" + mime + ";base64," + b64);
+    }
+
+    /// List entries inside a .zip archive.
+    public fn list_zip(self, path: string) -> map {
+        let _ = self;
+        let br = read_bytes(path);
+        if br.is_err() {
+            return errors.err_result(errors.make("local", "cannot read archive", br.unwrap_err()));
+        }
+        let lr = zip_list(br.unwrap());
+        if lr.is_err() {
+            return errors.err_result(errors.make("local", "invalid zip archive", lr.unwrap_err()));
+        }
+        return errors.ok_result(lr.unwrap());
+    }
+
+    /// Extract a .zip archive safely into dest_dir (rejects path traversal entries).
+    public fn extract_zip(self, zip_path: string, dest_dir: string) -> map {
+        let _ = self;
+        let br = read_bytes(zip_path);
+        if br.is_err() {
+            return errors.err_result(errors.make("local", "cannot read archive", br.unwrap_err()));
+        }
+        let zr = zip_read(br.unwrap());
+        if zr.is_err() {
+            return errors.err_result(errors.make("local", "invalid zip archive", zr.unwrap_err()));
+        }
+        let entries = zr.unwrap();
+        let extracted = 0;
+        let skipped = 0;
+        for (raw_name, content) in entries {
+            let ename = string(raw_name).replace("\\", "/");
+            if ename == "" or ename.starts_with("/") or ename.contains("..") or ename.contains(":") {
+                skipped += 1;
+                continue;
+            }
+            if ename.ends_with("/") {
+                let _ = dir_create(entry_model.join_path(dest_dir, ename.slice(0, ename.len() - 1)));
+                continue;
+            }
+            let out_p = entry_model.join_path(dest_dir, ename);
+            let out_parent = entry_model.parent_path(out_p);
+            if out_parent != "" and not is_dir(out_parent) {
+                let _ = dir_create(out_parent);
+            }
+            let wr = write_bytes(out_p, content);
+            if wr.is_err() {
+                return errors.err_result(errors.make("local", "extract failed for " + ename, wr.unwrap_err()));
+            }
+            extracted += 1;
+        }
+        return errors.ok_result({
+            "extracted": extracted, "skipped": skipped, "dest": dest_dir
+        });
+    }
+
+    /// Compress a single file into a .zip archive next to it.
+    public fn create_zip_for_file(self, src_path: string, out_zip_path: string) -> map {
+        let _ = self;
+        if not is_file(src_path) {
+            return errors.err_result(errors.make("local", "source file not found"));
+        }
+        let br = read_bytes(src_path);
+        if br.is_err() {
+            return errors.err_result(errors.make("local", "cannot read source file", br.unwrap_err()));
+        }
+        let zname = entry_model.base_name(src_path);
+        let zbytes = null;
+        try {
+            zbytes = zip_create([{
+                "name": zname, "data": br.unwrap()
+            }]);
+        } catch (e) {
+            return errors.err_result(errors.make("local", "zip failed", string(e)));
+        }
+        let wr = write_bytes(out_zip_path, zbytes);
+        if wr.is_err() {
+            return errors.err_result(errors.make("local", "cannot write zip file", wr.unwrap_err()));
+        }
+        return errors.ok_result({
+            "path": out_zip_path, "name": entry_model.base_name(out_zip_path)
+        });
+    }
+
+    /// Detailed metadata for the Properties dialog / Document Inspector.
+    public fn file_properties(self, path: string) -> map {
+        let _ = self;
+        let p = entry_model.normalize_path(path);
+        let name = entry_model.base_name(p);
+        let is_d = is_dir(p);
+        let size_v = 0;
+        let mtime_v = 0;
+        let items_n = -1;
+        if is_d {
+            try {
+                let ld = list_dir(p);
+                if ld.is_ok() {
+                    items_n = ld.unwrap().len();
+                }
+            } catch (_e) {
+                let _ = _e;
+            }
+        } else {
+            try {
+                let sr = file_size(p);
+                if sr.is_ok() {
+                    size_v = int(sr.unwrap());
+                }
+            } catch (_e) {
+                let _ = _e;
+            }
+        }
+        try {
+            let mr = file_mtime(p);
+            if mr.is_ok() {
+                mtime_v = int(mr.unwrap());
+            }
+        } catch (_e) {
+            let _ = _e;
+        }
+        let kind = entry_model.kind_of(name, is_d);
+        let size_lbl = entry_model.format_size(size_v);
+        if is_d {
+            if items_n >= 0 {
+                size_lbl = string(items_n) + " items";
+            } else {
+                size_lbl = "Folder";
+            }
+        }
+        let mod_lbl = "—";
+        if mtime_v > 0 {
+            mod_lbl = entry_model.format_epoch(mtime_v);
+        }
+        return {
+            "name": name,
+            "path": p,
+            "is_dir": is_d,
+            "type": string(kind["type"]),
+            "glyph": string(kind["glyph"]),
+            "size": size_v,
+            "size_label": size_lbl,
+            "modified_label": mod_lbl,
+            "item_count": items_n,
+        };
+    }
+
+    /// Discover standard user folders & Windows drives (safely guarded for web/WASM).
+    public fn system_places(self) -> list {
+        let _ = self;
+        let places = [];
+        let dl = entry_model.normalize_path(cfg.downloads_dir());
+        places.push({
+            "label": "App Files", "icon": "📥", "path": dl
+        });
+        try {
+            let home_opt = env("USERPROFILE");
+            let home = "";
+            if string(home_opt) != "none" {
+                home = entry_model.normalize_path(string(home_opt.unwrap()));
+            } else {
+                let h2 = env("HOME");
+                if string(h2) != "none" {
+                    home = entry_model.normalize_path(string(h2.unwrap()));
+                }
+            }
+            if home != "" and is_dir(home) {
+                let cand = [
+                    ["Desktop", "🖥️", home + "/Desktop"],
+                    ["Documents", "📄", home + "/Documents"],
+                    ["Downloads", "⬇️", home + "/Downloads"],
+                    ["Home", "🏠", home],
+                ];
+                for c in cand {
+                    let cp = string(c[2]);
+                    if is_dir(cp) and cp != dl {
+                        places.push({
+                            "label": string(c[0]), "icon": string(c[1]), "path": cp
+                        });
+                    }
+                }
+            }
+            let drives = ["C:/", "D:/", "E:/", "F:/"];
+            for drv in drives {
+                if is_dir(drv) {
+                    places.push({
+                        "label": "Drive " + drv.slice(0, 2), "icon": "💾", "path": drv
+                    });
+                }
+            }
+        } catch (_e) {
+            let _ = _e;
+        }
+        return places;
+    }
+
+    // ------------------------------------------------------------------
+    // Favorites & Recent files (persisted via repo)
+    // ------------------------------------------------------------------
+
+    public fn favorites(self) -> list {
+        return self.repo.list_favorites();
+    }
+
+    public fn toggle_favorite(self, path: string) -> bool {
+        let norm = entry_model.normalize_path(path);
+        let cur = self.repo.list_favorites();
+        let next = [];
+        let found = false;
+        for f in cur {
+            if string(f) == norm {
+                found = true;
+            } else {
+                next.push(string(f));
+            }
+        }
+        if not found {
+            next.push(norm);
+        }
+        self.repo.save_favorites(next);
+        return not found;
+    }
+
+    public fn recent_files(self) -> list {
+        return self.repo.list_recents();
+    }
+
+    public fn record_recent(self, path: string) {
+        let norm = entry_model.normalize_path(path);
+        let cur = self.repo.list_recents();
+        let next = [norm];
+        for r in cur {
+            let s = string(r);
+            if s != norm and next.len() < 8 {
+                next.push(s);
+            }
+        }
+        self.repo.save_recents(next);
+    }
+
+    public fn create_text_file(self, path: string) -> map {
+        let _ = self;
+        if file_exists(path) or is_dir(path) {
+            return errors.err_result(
+                errors.make("local", "an item with that name already exists")
+            );
+        }
+        let r = write_file(path, "");
+        if r.is_err() {
+            return errors.err_result(
+                errors.make("local", "cannot create file", r.unwrap_err())
+            );
+        }
+        return errors.ok_result({
+            "op": "create", "path": path
+        });
+    }
+
+    public fn read_text(self, path: string) -> map {
+        let _ = self;
+        let r = read_file(path);
+        if r.is_err() {
+            return errors.err_result(
+                errors.make("local", "cannot open file", r.unwrap_err())
+            );
+        }
+        return errors.ok_result(string(r.unwrap()));
+    }
+
+    public fn write_text(self, path: string, content: string) -> map {
+        let _ = self;
+        let r = write_file(path, content);
+        if r.is_err() {
+            return errors.err_result(
+                errors.make("local", "cannot save file", r.unwrap_err())
+            );
+        }
+        return errors.ok_result({
+            "op": "save", "path": path
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // Housekeeping
+    // ------------------------------------------------------------------
+
+    /// Ensure the storage/downloads dirs exist; safe to call on every boot.
+    public fn ensure_dirs(self) -> bool {
+        let _ = self;
+        let dr = dir_create(cfg.data_dir());
+        let dd = dir_create(cfg.downloads_dir());
+        return dr.is_ok() and dd.is_ok();
+    }
+
+    public fn reset_connections(self) -> list {
+        self.repo.reset_store();
+        self.cache.invalidate_tag("conns");
+        bus.emit("conns:changed", {
+            "action": "reset"
+        });
+        return self.all_connections();
+    }
+}

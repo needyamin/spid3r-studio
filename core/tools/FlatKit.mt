@@ -1584,6 +1584,12 @@ fn resolve_user_import(ad: string, cur_file: string, raw_path: string) -> string
         if file_exists(c2) {
             return c2;
         }
+        // Vendored packages are valid app-local dependencies. The normal CLI
+        // finds them through SPID3R_PATH; the flat bundler must mirror that.
+        let c3 = clean_path(join_p(join_p(ad, "vendor"), cand));
+        if file_exists(c3) {
+            return c3;
+        }
     }
     return "";
 }

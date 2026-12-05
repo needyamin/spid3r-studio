@@ -290,16 +290,21 @@ public fn card_text(t: string, body: string) -> map {
 }
 
 /// Tappable list row. leading/trailing are optional nodes.
+/// arg: optional payload string delivered as ev["arg"] with the tap event.
 public fn listtile(
     t: string,
     subtitle: string = "",
     onTap = null,
     leading = null,
-    trailing = null
+    trailing = null,
+    arg: string = ""
 ) -> map {
     let p = {
         "title": t, "subtitle": subtitle, "onTap": onTap
     };
+    if arg != "" {
+        p["arg"] = arg;
+    }
     if leading != null {
         p["leading"] = leading;
     }

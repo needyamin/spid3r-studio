@@ -1,0 +1,1224 @@
+// workspace/fmsp/controllers/FmspController.mt
+// Thin MVC controller coordinating views, State snapshots, Router, Theme, and FmspService.
+
+import "studio/Bridge" as br;
+import "studio/Errors" as errors;
+import "studio/Router" as nav;
+import "studio/State" as state;
+import "components/FmspSkin" as skin;
+import "models/FileEntry" as entry_model;
+import "config/AppConfig" as cfg;
+import "services/LanShareService" as share;
+
+const SHARE_PORT: int = 8688;
+
+let active_svc = null;
+
+public fn bind(svc) {
+    active_svc = svc;
+}
+
+public fn sync_state() {
+    if active_svc == null {
+        return;
+    }
+    state.set("conns", active_svc.all_connections());
+    state.set("caps", active_svc.capabilities());
+    let active_id = string(state.get_or("active_conn_id", ""));
+    state.set("active_conn", active_svc.find_connection(active_id));
+    state.set("download_dir", cfg.downloads_dir());
+    state.set("places", active_svc.system_places());
+    state.set("favorites", active_svc.favorites());
+    state.set("recents", active_svc.recent_files());
+}
+
+public fn on_boot() {
+    if active_svc == null {
+        return;
+    }
+    // Documents-style light theme from the approved design mockup.
+    // Call skin.apply() on every cold boot: the stylesheet injection is
+    // idempotent and the tokens also cover built web/mobile targets.
+    skin.apply();
+    // Desktop-only natives (dir_create, env, exec_capture) are unavailable on
+    // wasm/mobile targets, so every boot step must be individually guarded.
+    try {
+        active_svc.ensure_dirs();
+    } catch (_e) {
+        let _ = _e;
+    }
+    try {
+        sync_state();
+        refresh_local();
+    } catch (_e) {
+        let _ = _e;
+    }
+}
+
+// ---------------------------------------------------------------------
+// Shared helpers
+// ---------------------------------------------------------------------
+
+fn arg_of(ev) -> string {
+    if ev != null and ev.has("arg") {
+        return string(ev["arg"]);
+    }
+    return "";
+}
+
+fn value_of(ev) -> string {
+    if ev != null and ev.has("value") {
+        return string(ev["value"]);
+    }
+    return "";
+}
+
+fn toast(msg: string, variant: string = "info") {
+    state.set("toast_msg", msg);
+    state.set("toast_variant", variant);
+}
+
+fn active_conn() -> any {
+    let id = string(state.get_or("active_conn_id", ""));
+    if id == "" or active_svc == null {
+        return null;
+    }
+    return active_svc.find_connection(id);
+}
+
+fn refresh_remote() {
+    let conn = active_conn();
+    if conn == null {
+        return;
+    }
+    let path = string(state.get_or("remote_path", cfg.REMOTE_ROOT));
+    state.set("remote_loading", true);
+    state.drop("remote_error");
+    let res = active_svc.list_remote(conn, path);
+    state.set("remote_loading", false);
+    if errors.is_ok_result(res) {
+        state.set("remote_entries", res["value"]);
+        state.set("remote_ok", true);
+    } else {
+        state.drop("remote_entries");
+        state.set("remote_ok", false);
+        state.set("remote_error", res["error"].message);
+    }
+}
+
+fn refresh_local() {
+    let dir = entry_model.normalize_path(string(state.get_or("local_path", cfg.downloads_dir())));
+    state.set("local_path", dir);
+    state.set("local_loading", true);
+    state.drop("local_error");
+    let res = active_svc.list_local(dir);
+    state.set("local_loading", false);
+    if errors.is_ok_result(res) {
+        let skey = string(state.get_or("local_sort_key", "name"));
+        let sasc = state.get_or("local_sort_asc", true) == true;
+        state.set("local_entries", entry_model.sort_entries_by(res["value"], skey, sasc));
+        state.set("local_ok", true);
+    } else {
+        state.drop("local_entries");
+        state.set("local_ok", false);
+        state.set("local_error", res["error"].message);
+    }
+}
+
+fn switch_local(dir: string, record_hist: bool = true) {
+    let target = entry_model.normalize_path(dir);
+    if state.get_or("editor_dirty", false) == true and string(state.get_or("editor_path", "")) != "" {
+        state.set("pending_local_path", target);
+        state.set("confirm_editor_leave", true);
+        return;
+    }
+    let cur = entry_model.normalize_path(string(state.get_or("local_path", cfg.downloads_dir())));
+    if record_hist and cur != "" and cur != target {
+        let back = state.get_list("nav_back");
+        back.push(cur);
+        if back.len() > 32 {
+            let trimmed = [];
+            let i = back.len() - 32;
+            while i < back.len() {
+                trimmed.push(back[i]);
+                i += 1;
+            }
+            back = trimmed;
+        }
+        state.set("nav_back", back);
+        state.set("nav_forward", []);
+    }
+    state.set("local_path", target);
+    clear_viewer_state();
+    refresh_local();
+}
+
+fn clear_viewer_state() {
+    state.drop("editor_path");
+    state.drop("editor_text");
+    state.drop("editor_error");
+    state.drop("editor_dirty");
+    state.drop("confirm_editor_close");
+    state.drop("viewer_path");
+    state.drop("viewer_kind");
+    state.drop("viewer_image_src");
+    state.drop("viewer_zip_entries");
+    state.drop("viewer_props");
+    state.drop("viewer_error");
+    state.drop("viewer_mode");
+}
+
+public fn on_editor_leave_discard(_ev) {
+    let next = string(state.get_or("pending_local_path", ""));
+    close_editor();
+    state.drop("pending_local_path");
+    if next != "" {
+        switch_local(next);
+    }
+}
+
+public fn on_editor_leave_cancel(_ev) {
+    state.drop("pending_local_path");
+    state.drop("confirm_editor_leave");
+}
+
+// ---------------------------------------------------------------------
+// Connections page
+// ---------------------------------------------------------------------
+
+public fn on_conn_field(ev) {
+    let field = arg_of(ev);
+    if field == "" {
+        return;
+    }
+    let draft = state.get_map("conn_draft");
+    if draft == null {
+        draft = {
+        };
+    }
+    draft[field] = value_of(ev);
+    state.set("conn_draft", draft);
+    state.drop("conn_form_error");
+}
+
+public fn on_conn_edit(ev) {
+    let id = arg_of(ev);
+    if active_svc == null or id == "" {
+        return;
+    }
+    let c = active_svc.find_connection(id);
+    if c == null {
+        return;
+    }
+    state.set("conn_draft", {
+        "label": string(c["label"]),
+        "host": string(c["host"]),
+        "port": string(c["port"]),
+        "user": string(c["user"]),
+        "pass": string(c["pass"]),
+    });
+    state.set("conn_editing", id);
+}
+
+public fn on_conn_cancel_edit(_ev) {
+    state.drop("conn_draft");
+    state.drop("conn_editing");
+    state.drop("conn_form_error");
+}
+
+public fn on_conn_save(_ev) {
+    if active_svc == null {
+        return;
+    }
+    let draft = state.get_map("conn_draft");
+    if draft.len() == 0 {
+        draft = {
+            "label": "", "host": "", "port": "", "user": "", "pass": ""
+        };
+    }
+    let editing = string(state.get_or("conn_editing", ""));
+    let res = active_svc.save_connection(draft, editing);
+    if errors.is_ok_result(res) {
+        state.drop("conn_draft");
+        state.drop("conn_editing");
+        state.drop("conn_form_error");
+        state.drop("conn_add_open");
+        toast("Connection saved: " + string(res["value"]["label"]), "success");
+        sync_state();
+        br.haptic("light");
+    } else {
+        state.set("conn_form_error", res["error"].message);
+    }
+}
+
+public fn on_conn_delete(ev) {
+    let id = arg_of(ev);
+    if id != "" {
+        state.set("confirm_conn_delete", id);
+    }
+}
+
+public fn on_conn_confirm_delete(_ev) {
+    let id = string(state.get_or("confirm_conn_delete", ""));
+    if id == "" or active_svc == null {
+        return;
+    }
+    if active_svc.delete_connection(id) {
+        if string(state.get_or("active_conn_id", "")) == id {
+            state.drop("active_conn_id");
+            state.drop("remote_entries");
+        }
+        toast("Connection removed", "success");
+        sync_state();
+    }
+    state.drop("confirm_conn_delete");
+}
+
+public fn on_conn_cancel_delete(_ev) {
+    state.drop("confirm_conn_delete");
+}
+
+public fn on_conn_connect(ev) {
+    let id = arg_of(ev);
+    if active_svc == null or id == "" {
+        return;
+    }
+    let conn = active_svc.find_connection(id);
+    if conn == null {
+        return;
+    }
+    state.set("active_conn_id", id);
+    state.set("remote_path", cfg.REMOTE_ROOT);
+    state.drop("remote_error");
+    sync_state();
+    refresh_remote();
+    nav.switch_tab(1);
+    if state.get_or("remote_ok", false) == true {
+        toast("Connected: " + string(conn["label"]), "success");
+    } else {
+        toast("Could not connect to " + string(conn["label"]), "danger");
+    }
+}
+
+public fn on_go_services(_ev) {
+    nav.switch_tab(2);
+}
+
+public fn on_go_ftp(_ev) {
+    nav.switch_tab(1);
+}
+
+// ---------------------------------------------------------------------
+// My Files hub helpers (search, quick-create)
+// ---------------------------------------------------------------------
+
+public fn on_local_search_field(ev) {
+    state.set("local_search", value_of(ev).lower());
+}
+
+public fn on_conn_search_field(ev) {
+    state.set("conn_search", value_of(ev).lower());
+}
+
+public fn on_local_filter(ev) {
+    let filter = arg_of(ev);
+    if filter == "all" or filter == "folders" or filter == "files" {
+        state.set("local_filter", filter);
+    }
+}
+
+public fn on_quick_open(_ev) {
+    state.set("quick_open", true);
+}
+
+public fn on_quick_close(_ev) {
+    state.drop("quick_open");
+    state.drop("quick_name");
+}
+
+public fn on_quick_name_field(ev) {
+    state.set("quick_name", value_of(ev));
+}
+
+/// arg: "folder" | "file" — creates the entry in the current local folder.
+public fn on_quick_exec(ev) {
+    let kind = arg_of(ev);
+    let name = string(state.get_or("quick_name", "")).trim();
+    if name == "" {
+        toast("Enter a name first", "danger");
+        return;
+    }
+    if not entry_model.valid_child_name(name) {
+        toast("Use a valid name without slashes or reserved characters", "danger");
+        return;
+    }
+    let dir = string(state.get_or("local_path", cfg.downloads_dir()));
+    if kind == "folder" {
+        let res = active_svc.local_mkdir(entry_model.join_path(dir, name));
+        if errors.is_ok_result(res) {
+            toast("Folder created: " + name, "success");
+        } else {
+            toast(res["error"].message, "danger");
+            return;
+        }
+    } else {
+        let res = active_svc.create_text_file(entry_model.join_path(dir, name));
+        if errors.is_ok_result(res) {
+            toast("File created: " + name, "success");
+        } else {
+            toast(res["error"].message, "danger");
+            return;
+        }
+    }
+    state.drop("quick_open");
+    state.drop("quick_name");
+    refresh_local();
+    br.haptic("light");
+}
+
+// ---------------------------------------------------------------------
+// Connections page helpers (add-service sheet)
+// ---------------------------------------------------------------------
+
+public fn on_conn_add_open(_ev) {
+    state.set("conn_add_open", true);
+}
+
+public fn on_conn_add_close(_ev) {
+    state.drop("conn_add_open");
+}
+
+// ---------------------------------------------------------------------
+// LAN share (one-click upload link)
+// ---------------------------------------------------------------------
+
+public fn on_share_start(_ev) {
+    let existing = string(state.get_or("share_link", ""));
+    if existing != "" {
+        toast("Sharing is already active", "info");
+        return;
+    }
+    let dir = cfg.downloads_dir();
+    let token = br.session_nonce();
+    let res = share.start(dir, SHARE_PORT, token);
+    if errors.is_ok_result(res) {
+        let info = res["value"];
+        state.set("share_link", string(info["link"]));
+        state.set("share_port", string(info["port"]));
+        toast("Sharing: " + string(info["link"]), "success");
+        try {
+            br.open_url(string(info["link"]));
+        } catch (_e) {
+            let _ = _e;
+        }
+        sync_state();
+    } else {
+        toast(res["error"].message, "danger");
+    }
+}
+
+public fn on_share_open(_ev) {
+    let link = string(state.get_or("share_link", ""));
+    if link == "" {
+        return;
+    }
+    try {
+        br.open_url(link);
+    } catch (_e) {
+        let _ = _e;
+    }
+}
+
+public fn on_share_copy(_ev) {
+    let link = string(state.get_or("share_link", ""));
+    if link == "" {
+        return;
+    }
+    try {
+        br.copy_text(link);
+    } catch (_e) {
+        let _ = _e;
+    }
+    toast("Link copied: " + link, "success");
+}
+
+public fn on_share_stop(_ev) {
+    let res = share.stop(cfg.downloads_dir());
+    if errors.is_ok_result(res) {
+        state.drop("share_link");
+        state.drop("share_port");
+        toast("Sharing stopped", "success");
+    } else {
+        toast(res["error"].message, "danger");
+    }
+}
+
+// ---------------------------------------------------------------------
+// Remote add-sheet (upload / create-folder GUI)
+// ---------------------------------------------------------------------
+
+public fn on_remote_add_open(_ev) {
+    state.set("remote_add_open", true);
+}
+
+public fn on_remote_add_close(_ev) {
+    state.drop("remote_add_open");
+}
+
+// ---------------------------------------------------------------------
+// Remote browser page
+// ---------------------------------------------------------------------
+
+public fn on_remote_refresh(_ev) {
+    refresh_remote();
+}
+
+public fn on_remote_enter(ev) {
+    let path = arg_of(ev);
+    if path == "" {
+        return;
+    }
+    state.set("remote_path", path);
+    refresh_remote();
+}
+
+public fn on_remote_up(_ev) {
+    state.set(
+        "remote_path",
+        entry_model.parent_path(string(state.get_or("remote_path", cfg.REMOTE_ROOT)))
+    );
+    refresh_remote();
+}
+
+public fn on_remote_mkdir_field(ev) {
+    state.set("remote_mkdir_name", value_of(ev));
+}
+
+public fn on_remote_mkdir(_ev) {
+    let conn = active_conn();
+    let name = string(state.get_or("remote_mkdir_name", "")).trim();
+    if conn == null {
+        toast("Connect to a server first", "danger");
+        return;
+    }
+    if name == "" {
+        toast("Enter a folder name", "danger");
+        return;
+    }
+    if not entry_model.valid_child_name(name) {
+        toast("Use a valid folder name without slashes or reserved characters", "danger");
+        return;
+    }
+    let path = entry_model.join_path(
+        string(state.get_or("remote_path", cfg.REMOTE_ROOT)),
+        name
+    );
+    let res = active_svc.mkdir_remote(conn, path);
+    if errors.is_ok_result(res) {
+        state.drop("remote_mkdir_name");
+        state.drop("remote_add_open");
+        toast("Folder created: " + name, "success");
+        refresh_remote();
+    } else {
+        toast(res["error"].message, "danger");
+    }
+}
+
+public fn on_remote_delete_ask(ev) {
+    let path = arg_of(ev);
+    if path != "" {
+        state.set("confirm_remote_delete", path);
+    }
+}
+
+public fn on_remote_delete_confirm(_ev) {
+    let conn = active_conn();
+    let path = string(state.get_or("confirm_remote_delete", ""));
+    if conn == null or path == "" {
+        return;
+    }
+    let res = active_svc.delete_remote(conn, path);
+    if errors.is_ok_result(res) {
+        toast("Deleted: " + entry_model.base_name(path), "success");
+    } else {
+        toast(res["error"].message, "danger");
+    }
+    state.drop("confirm_remote_delete");
+    refresh_remote();
+}
+
+public fn on_remote_delete_cancel(_ev) {
+    state.drop("confirm_remote_delete");
+}
+
+public fn on_remote_download(ev) {
+    let conn = active_conn();
+    let path = arg_of(ev);
+    if conn == null or path == "" {
+        return;
+    }
+    let safe_name = entry_model.safe_base_name(path);
+    if safe_name == "" {
+        toast("That server filename is not safe to download", "danger");
+        return;
+    }
+    let dest = cfg.downloads_dir() + "/" + safe_name;
+    if file_exists(dest) {
+        toast("A file with that name already exists in Downloads", "danger");
+        return;
+    }
+    let res = active_svc.download_remote(conn, path, dest);
+    if errors.is_ok_result(res) {
+        toast("Downloaded to " + dest, "success");
+        br.haptic("light");
+    } else {
+        toast(res["error"].message, "danger");
+    }
+}
+
+public fn on_remote_upload_field(ev) {
+    state.set("remote_upload_path", value_of(ev));
+}
+
+public fn on_remote_upload(_ev) {
+    let conn = active_conn();
+    let local_p = string(state.get_or("remote_upload_path", "")).trim();
+    if conn == null {
+        toast("Connect to a server first", "danger");
+        return;
+    }
+    if local_p == "" {
+        toast("Enter the full path of a local file", "danger");
+        return;
+    }
+    if not is_file(local_p) {
+        toast("Local file not found: " + local_p, "danger");
+        return;
+    }
+    let dest_dir = string(state.get_or("remote_path", cfg.REMOTE_ROOT));
+    let res = active_svc.upload_remote(conn, local_p, dest_dir);
+    if errors.is_ok_result(res) {
+        state.drop("remote_upload_path");
+        state.drop("remote_add_open");
+        toast("Uploaded " + entry_model.base_name(local_p), "success");
+        refresh_remote();
+        br.haptic("light");
+    } else {
+        toast(res["error"].message, "danger");
+    }
+}
+
+public fn on_remote_rename_ask(ev) {
+    let path = arg_of(ev);
+    if path != "" {
+        state.set("rename_target", path);
+        state.set("rename_new_name", entry_model.base_name(path));
+    }
+}
+
+public fn on_remote_rename_field(ev) {
+    state.set("rename_new_name", value_of(ev));
+}
+
+public fn on_remote_rename_exec(_ev) {
+    let conn = active_conn();
+    let old_path = string(state.get_or("rename_target", ""));
+    let new_name = string(state.get_or("rename_new_name", "")).trim();
+    if conn == null {
+        toast("Connect to a server first", "danger");
+        return;
+    }
+    if old_path == "" {
+        return;
+    }
+    if new_name == "" {
+        toast("Enter a new name", "danger");
+        return;
+    }
+    if not entry_model.valid_child_name(new_name) {
+        toast("Use a valid name without slashes or reserved characters", "danger");
+        return;
+    }
+    let new_path = entry_model.parent_path(old_path);
+    if new_path == "/" {
+        new_path = "/" + new_name;
+    } else {
+        new_path = new_path + "/" + new_name;
+    }
+    let res = active_svc.rename_remote(conn, old_path, new_path);
+    if errors.is_ok_result(res) {
+        toast("Renamed to " + new_name, "success");
+    } else {
+        toast(res["error"].message, "danger");
+    }
+    state.drop("rename_target");
+    state.drop("rename_new_name");
+    refresh_remote();
+}
+
+public fn on_remote_rename_cancel(_ev) {
+    state.drop("rename_target");
+    state.drop("rename_new_name");
+}
+
+// ---------------------------------------------------------------------
+// Local browser page
+// ---------------------------------------------------------------------
+
+public fn on_local_open(ev) {
+    let path = arg_of(ev);
+    if path == "" {
+        return;
+    }
+    open_local_path(path);
+}
+
+fn open_local_path(raw_path: string) {
+    let path = entry_model.normalize_path(raw_path);
+    if is_dir(path) {
+        switch_local(path);
+        return;
+    }
+    if active_svc == null {
+        return;
+    }
+    active_svc.record_recent(path);
+    state.set("recents", active_svc.recent_files());
+    let name = entry_model.base_name(path);
+    let vkind = entry_model.viewer_kind(name);
+    clear_viewer_state();
+    let props = active_svc.file_properties(path);
+    state.set("viewer_props", props);
+    if vkind == "text" {
+        let res = active_svc.read_text(path);
+        state.set("editor_path", path);
+        state.set("viewer_path", path);
+        state.set("viewer_kind", "text");
+        state.set("viewer_mode", "edit");
+        if errors.is_ok_result(res) {
+            state.set("editor_text", res["value"]);
+        } else {
+            state.set("editor_error", res["error"].message);
+        }
+        return;
+    }
+    if vkind == "image" {
+        state.set("viewer_path", path);
+        state.set("viewer_kind", "image");
+        let res = active_svc.read_image_data_url(path);
+        if errors.is_ok_result(res) {
+            state.set("viewer_image_src", res["value"]);
+        } else {
+            state.set("viewer_error", res["error"].message);
+        }
+        return;
+    }
+    if vkind == "zip" {
+        state.set("viewer_path", path);
+        state.set("viewer_kind", "zip");
+        let res = active_svc.list_zip(path);
+        if errors.is_ok_result(res) {
+            state.set("viewer_zip_entries", res["value"]);
+        } else {
+            state.set("viewer_error", res["error"].message);
+        }
+        return;
+    }
+    state.set("viewer_path", path);
+    state.set("viewer_kind", "document");
+}
+
+public fn on_local_back(_ev) {
+    let back = state.get_list("nav_back");
+    if back.len() == 0 {
+        return;
+    }
+    let prev = string(back[back.len() - 1]);
+    let next_back = [];
+    let i = 0;
+    while i < back.len() - 1 {
+        next_back.push(back[i]);
+        i += 1;
+    }
+    let cur = entry_model.normalize_path(string(state.get_or("local_path", cfg.downloads_dir())));
+    let fwd = state.get_list("nav_forward");
+    if cur != "" {
+        fwd.push(cur);
+    }
+    state.set("nav_back", next_back);
+    state.set("nav_forward", fwd);
+    switch_local(prev, false);
+}
+
+public fn on_local_forward(_ev) {
+    let fwd = state.get_list("nav_forward");
+    if fwd.len() == 0 {
+        return;
+    }
+    let nxt = string(fwd[fwd.len() - 1]);
+    let next_fwd = [];
+    let i = 0;
+    while i < fwd.len() - 1 {
+        next_fwd.push(fwd[i]);
+        i += 1;
+    }
+    let cur = entry_model.normalize_path(string(state.get_or("local_path", cfg.downloads_dir())));
+    let back = state.get_list("nav_back");
+    if cur != "" {
+        back.push(cur);
+    }
+    state.set("nav_forward", next_fwd);
+    state.set("nav_back", back);
+    switch_local(nxt, false);
+}
+
+public fn on_local_goto(ev) {
+    let target = arg_of(ev);
+    if target != "" {
+        switch_local(target);
+    }
+}
+
+public fn on_local_crumb(ev) {
+    let target = arg_of(ev);
+    if target != "" {
+        switch_local(target);
+    }
+}
+
+public fn on_local_view_mode(ev) {
+    let mode = arg_of(ev);
+    if mode == "details" or mode == "grid" {
+        state.set("local_view_mode", mode);
+    }
+}
+
+public fn on_local_sort(ev) {
+    let key = arg_of(ev);
+    if key != "name" and key != "size" and key != "type" and key != "mtime" {
+        return;
+    }
+    let cur_key = string(state.get_or("local_sort_key", "name"));
+    let cur_asc = state.get_or("local_sort_asc", true) == true;
+    let next_asc = if cur_key == key {
+        not cur_asc } else {
+        true
+    };
+    state.set("local_sort_key", key);
+    state.set("local_sort_asc", next_asc);
+    let entries = state.get_list("local_entries");
+    if entries.len() > 0 {
+        state.set("local_entries", entry_model.sort_entries_by(entries, key, next_asc));
+    }
+}
+
+public fn on_local_copy_clip(ev) {
+    let path = arg_of(ev);
+    if path == "" {
+        return;
+    }
+    state.set("clip_mode", "copy");
+    state.set("clip_path", path);
+    toast("Copied: " + entry_model.base_name(path), "info");
+}
+
+public fn on_local_cut_clip(ev) {
+    let path = arg_of(ev);
+    if path == "" {
+        return;
+    }
+    state.set("clip_mode", "cut");
+    state.set("clip_path", path);
+    toast("Cut: " + entry_model.base_name(path), "info");
+}
+
+public fn on_local_paste(_ev) {
+    let src = string(state.get_or("clip_path", ""));
+    let mode = string(state.get_or("clip_mode", ""));
+    if src == "" or active_svc == null {
+        return;
+    }
+    let dest = string(state.get_or("local_path", cfg.downloads_dir()));
+    let is_cut = mode == "cut";
+    let res = active_svc.local_paste(src, dest, is_cut);
+    if errors.is_ok_result(res) {
+        if is_cut {
+            state.drop("clip_mode");
+            state.drop("clip_path");
+            toast("Moved: " + entry_model.base_name(src), "success");
+        } else {
+            toast("Pasted: " + entry_model.base_name(src), "success");
+        }
+        refresh_local();
+    } else {
+        toast(res["error"].message, "danger");
+    }
+}
+
+public fn on_local_duplicate(ev) {
+    let path = arg_of(ev);
+    if path == "" or active_svc == null {
+        return;
+    }
+    let res = active_svc.local_duplicate(path);
+    if errors.is_ok_result(res) {
+        toast("Duplicated: " + entry_model.base_name(path), "success");
+        refresh_local();
+    } else {
+        toast(res["error"].message, "danger");
+    }
+}
+
+public fn on_local_zip(ev) {
+    let path = arg_of(ev);
+    if path == "" or active_svc == null {
+        return;
+    }
+    let out_p = path + ".zip";
+    let res = active_svc.create_zip_for_file(path, out_p);
+    if errors.is_ok_result(res) {
+        toast("Created archive: " + entry_model.base_name(out_p), "success");
+        refresh_local();
+    } else {
+        toast(res["error"].message, "danger");
+    }
+}
+
+public fn on_local_unzip(ev) {
+    let path = arg_of(ev);
+    if path == "" or active_svc == null {
+        return;
+    }
+    let dest = string(state.get_or("local_path", cfg.downloads_dir()));
+    let res = active_svc.extract_zip(path, dest);
+    if errors.is_ok_result(res) {
+        let info = res["value"];
+        toast("Extracted " + string(info["extracted"]) + " file(s)", "success");
+        refresh_local();
+    } else {
+        toast(res["error"].message, "danger");
+    }
+}
+
+public fn on_local_open_system(ev) {
+    let path = arg_of(ev);
+    if path == "" {
+        path = string(state.get_or("viewer_path", ""));
+    }
+    if path == "" {
+        return;
+    }
+    let norm = entry_model.normalize_path(path);
+    let url = if norm.starts_with("/") {
+        "file://" + norm } else {
+        "file:///" + norm
+    };
+    try {
+        br.open_url(url);
+        toast("Opened with system app", "info");
+    } catch (_e) {
+        toast("System open is only available on desktop", "danger");
+    }
+}
+
+public fn on_local_props_open(ev) {
+    let path = arg_of(ev);
+    if path == "" or active_svc == null {
+        return;
+    }
+    state.set("props_item", active_svc.file_properties(path));
+}
+
+public fn on_local_props_close(_ev) {
+    state.drop("props_item");
+}
+
+public fn on_local_fav_toggle(ev) {
+    if active_svc == null {
+        return;
+    }
+    let target = arg_of(ev);
+    if target == "" {
+        target = string(state.get_or("local_path", cfg.downloads_dir()));
+    }
+    let added = active_svc.toggle_favorite(target);
+    state.set("favorites", active_svc.favorites());
+    if added {
+        toast("Added to Favorites", "success");
+    } else {
+        toast("Removed from Favorites", "info");
+    }
+}
+
+public fn on_recent_open(ev) {
+    let path = arg_of(ev);
+    if path == "" {
+        return;
+    }
+    if not file_exists(path) and not is_dir(path) {
+        toast("File no longer exists on disk", "danger");
+        return;
+    }
+    let parent = entry_model.parent_path(path);
+    if parent != "" and is_dir(parent) {
+        switch_local(parent);
+    }
+    open_local_path(path);
+}
+
+public fn on_viewer_close(_ev) {
+    if string(state.get_or("editor_path", "")) != "" and state.get_or("editor_dirty", false) == true {
+        state.set("confirm_editor_close", true);
+        return;
+    }
+    clear_viewer_state();
+}
+
+public fn on_viewer_toggle_mode(_ev) {
+    let cur = string(state.get_or("viewer_mode", "edit"));
+    state.set("viewer_mode", if cur == "edit" {
+        "preview" } else {
+        "edit"
+    });
+}
+
+public fn on_viewer_extract_zip(_ev) {
+    let path = string(state.get_or("viewer_path", ""));
+    if path == "" or active_svc == null {
+        return;
+    }
+    let dest = string(state.get_or("local_path", cfg.downloads_dir()));
+    let res = active_svc.extract_zip(path, dest);
+    if errors.is_ok_result(res) {
+        let info = res["value"];
+        toast("Extracted " + string(info["extracted"]) + " file(s)", "success");
+        refresh_local();
+    } else {
+        toast(res["error"].message, "danger");
+    }
+}
+
+public fn on_file_drop(ev) {
+    if active_svc == null or ev == null {
+        return;
+    }
+    let dest = string(state.get_or("local_path", cfg.downloads_dir()));
+    let paths = [];
+    if type_of(ev) == "list" {
+        paths = ev;
+    } else if type_of(ev) == "map" and ev.has("paths") and type_of(ev["paths"]) == "list" {
+        paths = ev["paths"];
+    }
+    let copied = 0;
+    for p in paths {
+        let sp = string(p);
+        if sp != "" {
+            let r = active_svc.local_paste(sp, dest, false);
+            if errors.is_ok_result(r) {
+                copied += 1;
+            }
+        }
+    }
+    if copied > 0 {
+        toast("Imported " + string(copied) + " dropped item(s)", "success");
+        refresh_local();
+    }
+}
+
+public fn on_local_up(_ev) {
+    switch_local(
+        entry_model.parent_path(string(state.get_or("local_path", cfg.downloads_dir())))
+    );
+}
+
+public fn on_local_refresh(_ev) {
+    refresh_local();
+}
+
+public fn on_local_mkdir_field(ev) {
+    state.set("local_mkdir_name", value_of(ev));
+}
+
+public fn on_local_mkdir(_ev) {
+    let name = string(state.get_or("local_mkdir_name", "")).trim();
+    if name == "" or active_svc == null {
+        return;
+    }
+    let path = entry_model.join_path(
+        string(state.get_or("local_path", cfg.downloads_dir())),
+        name
+    );
+    let res = active_svc.local_mkdir(path);
+    if errors.is_ok_result(res) {
+        state.drop("local_mkdir_name");
+        toast("Folder created: " + name);
+        refresh_local();
+    } else {
+        toast(res["error"].message);
+    }
+}
+
+public fn on_local_delete_ask(ev) {
+    let path = arg_of(ev);
+    if path != "" {
+        state.set("confirm_local_delete", path);
+    }
+}
+
+public fn on_local_delete_confirm(_ev) {
+    let path = string(state.get_or("confirm_local_delete", ""));
+    if path == "" or active_svc == null {
+        return;
+    }
+    let res = active_svc.local_delete(path);
+    if errors.is_ok_result(res) {
+        toast("Deleted: " + entry_model.base_name(path), "success");
+    } else {
+        toast(res["error"].message, "danger");
+    }
+    state.drop("confirm_local_delete");
+    state.drop("editor_path");
+    refresh_local();
+}
+
+public fn on_local_delete_cancel(_ev) {
+    state.drop("confirm_local_delete");
+}
+
+public fn on_local_rename_ask(ev) {
+    let path = arg_of(ev);
+    if path != "" {
+        state.set("rename_local_target", path);
+        state.set("rename_local_name", entry_model.base_name(path));
+    }
+}
+
+public fn on_local_rename_field(ev) {
+    state.set("rename_local_name", value_of(ev));
+}
+
+public fn on_local_rename_exec(_ev) {
+    let old_path = string(state.get_or("rename_local_target", ""));
+    let new_name = string(state.get_or("rename_local_name", "")).trim();
+    if old_path == "" or active_svc == null {
+        return;
+    }
+    if new_name == "" {
+        toast("Enter a new name", "danger");
+        return;
+    }
+    if not entry_model.valid_child_name(new_name) {
+        toast("Use a valid name without slashes or reserved characters", "danger");
+        return;
+    }
+    let parent = entry_model.parent_path(old_path);
+    let new_path = entry_model.join_path(parent, new_name);
+    let res = active_svc.local_rename(old_path, new_path);
+    if errors.is_ok_result(res) {
+        toast("Renamed to " + new_name, "success");
+    } else {
+        toast(res["error"].message, "danger");
+    }
+    state.drop("rename_local_target");
+    state.drop("rename_local_name");
+    refresh_local();
+}
+
+public fn on_local_rename_cancel(_ev) {
+    state.drop("rename_local_target");
+    state.drop("rename_local_name");
+}
+
+public fn on_local_send_to_remote(ev) {
+    let conn = active_conn();
+    let path = arg_of(ev);
+    if conn == null {
+        toast("Connect to a server first (Connections tab)");
+        return;
+    }
+    if path == "" or not is_file(path) {
+        return;
+    }
+    let dest_dir = string(state.get_or("remote_path", cfg.REMOTE_ROOT));
+    let res = active_svc.upload_remote(conn, path, dest_dir);
+    if errors.is_ok_result(res) {
+        toast("Sent to " + dest_dir + " on " + string(conn["label"]), "success");
+        br.haptic("light");
+    } else {
+        toast(res["error"].message, "danger");
+    }
+}
+
+public fn on_local_edit(ev) {
+    let path = arg_of(ev);
+    if path == "" or active_svc == null {
+        return;
+    }
+    active_svc.record_recent(path);
+    state.set("recents", active_svc.recent_files());
+    clear_viewer_state();
+    state.set("viewer_props", active_svc.file_properties(path));
+    state.set("viewer_path", path);
+    state.set("viewer_kind", "text");
+    state.set("viewer_mode", "edit");
+    let res = active_svc.read_text(path);
+    if errors.is_ok_result(res) {
+        state.set("editor_path", path);
+        state.set("editor_text", res["value"]);
+        state.drop("editor_dirty");
+        state.drop("editor_error");
+    } else {
+        state.set("editor_path", path);
+        state.drop("editor_text");
+        state.drop("editor_dirty");
+        state.set("editor_error", res["error"].message);
+    }
+}
+
+public fn on_editor_change(ev) {
+    state.set("editor_text", value_of(ev));
+    state.set("editor_dirty", true);
+}
+
+public fn on_editor_save(_ev) {
+    let path = string(state.get_or("editor_path", ""));
+    let content = string(state.get_or("editor_text", ""));
+    if path == "" or active_svc == null {
+        return;
+    }
+    let res = active_svc.write_text(path, content);
+    if errors.is_ok_result(res) {
+        state.drop("editor_dirty");
+        toast("Saved " + entry_model.base_name(path), "success");
+    } else {
+        toast(res["error"].message, "danger");
+    }
+}
+
+public fn on_editor_close(_ev) {
+    if state.get_or("editor_dirty", false) == true {
+        state.set("confirm_editor_close", true);
+        return;
+    }
+    close_editor();
+}
+
+fn close_editor() {
+    clear_viewer_state();
+}
+
+public fn on_editor_discard(_ev) {
+    close_editor();
+}
+
+public fn on_editor_keep(_ev) {
+    state.drop("confirm_editor_close");
+}
+
+// ---------------------------------------------------------------------
+// Misc
+// ---------------------------------------------------------------------
+
+public fn on_dismiss_toast(_ev) {
+    state.drop("toast_msg");
+}

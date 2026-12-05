@@ -1,0 +1,149 @@
+// workspace/fmsp/app.mt
+// Thin MVC Composition Root for FMSP — binds Store, Cache, Repository,
+// Service, Controller, schema migrations, routes, and named handlers.
+//
+// NOTE: handlers are registered in a loop, not a fluent chain. Spid3r
+// hangs when a builder chain grows past ~21 chained calls, and FMSP
+// has 40 named handlers (see bugs.html BUG-37).
+//
+// Check arch:    spid3r run studio.mt check examples/fmsp --arch
+// Run tests:     spid3r run studio.mt test fmsp
+// Run natively:  spid3r run studio.mt run examples/fmsp
+// Build web:     spid3r run studio.mt build examples/fmsp --target web
+
+import "studio/App" as appkit;
+import "studio/Cache" as cache_mod;
+import "studio/Storage" as storage;
+import "studio/Store" as store_mod;
+import "config/AppConfig" as cfg;
+import "controllers/FmspController" as fmsp_ctrl;
+import "repositories/ConnectionRepository" as conn_repo;
+import "services/FmspService" as fmsp_svc;
+import "views/ConnectionsView" as conn_view;
+import "views/BrowserView" as browser_view;
+import "views/LocalView" as local_view;
+
+fn build_container() {
+    let c = store_mod.Container();
+    c.bind("store", (_x) => storage.default_store(), "singleton");
+    c.bind("cache", (_x) => cache_mod.MemoryCache(64, cfg.CACHE_TTL_MS), "singleton");
+    c.bind("repo", (di) => conn_repo.StoreConnRepo(di.resolve("store")), "singleton");
+    c.bind(
+        "svc",
+        (di) => fmsp_svc.FmspService(di.resolve("repo"), di.resolve("cache")),
+        "singleton"
+    );
+    return c;
+}
+
+public fn studio_app() {
+    let di = build_container();
+    fmsp_ctrl.bind(di.resolve("svc"));
+    let app = appkit.App(cfg.APP_NAME, cfg.BUNDLE_ID, cfg.APP_VERSION)
+    .data_dir(cfg.data_dir())
+    .page("My Files", local_view.LocalView)
+    .page("Files", local_view.LocalView)
+    .page("Browser", browser_view.BrowserView)
+    .page("FTP", browser_view.BrowserView)
+    .page("Connections", conn_view.ConnectionsView)
+    .boot(() => {
+        storage.migrate(cfg.SCHEMA_VERSION, (_from, data) => data);
+        fmsp_ctrl.on_boot();
+    })
+    .tab_pages([{
+        "label": "My Files", "icon": "🗄"
+    }, {
+        "label": "Browser", "icon": "🌐"
+    }, {
+        "label": "Connections", "icon": "☁"
+    },])
+    .on_file_drop(fmsp_ctrl.on_file_drop);
+    let handlers = [
+    ["conn_field", fmsp_ctrl.on_conn_field],
+    ["conn_edit", fmsp_ctrl.on_conn_edit],
+    ["conn_cancel_edit", fmsp_ctrl.on_conn_cancel_edit],
+    ["conn_save", fmsp_ctrl.on_conn_save],
+    ["conn_delete", fmsp_ctrl.on_conn_delete],
+    ["conn_confirm_delete", fmsp_ctrl.on_conn_confirm_delete],
+    ["conn_cancel_delete", fmsp_ctrl.on_conn_cancel_delete],
+    ["conn_connect", fmsp_ctrl.on_conn_connect],
+    ["go_services", fmsp_ctrl.on_go_services],
+    ["go_ftp", fmsp_ctrl.on_go_ftp],
+    ["local_search_field", fmsp_ctrl.on_local_search_field],
+    ["local_filter", fmsp_ctrl.on_local_filter],
+    ["conn_search_field", fmsp_ctrl.on_conn_search_field],
+    ["quick_open", fmsp_ctrl.on_quick_open],
+    ["quick_close", fmsp_ctrl.on_quick_close],
+    ["quick_name_field", fmsp_ctrl.on_quick_name_field],
+    ["quick_exec", fmsp_ctrl.on_quick_exec],
+    ["conn_add_open", fmsp_ctrl.on_conn_add_open],
+    ["conn_add_close", fmsp_ctrl.on_conn_add_close],
+    ["share_start", fmsp_ctrl.on_share_start],
+    ["share_open", fmsp_ctrl.on_share_open],
+    ["share_copy", fmsp_ctrl.on_share_copy],
+    ["share_stop", fmsp_ctrl.on_share_stop],
+    ["remote_refresh", fmsp_ctrl.on_remote_refresh],
+    ["remote_add_open", fmsp_ctrl.on_remote_add_open],
+    ["remote_add_close", fmsp_ctrl.on_remote_add_close],
+    ["remote_enter", fmsp_ctrl.on_remote_enter],
+    ["remote_up", fmsp_ctrl.on_remote_up],
+    ["remote_mkdir_field", fmsp_ctrl.on_remote_mkdir_field],
+    ["remote_mkdir", fmsp_ctrl.on_remote_mkdir],
+    ["remote_delete_ask", fmsp_ctrl.on_remote_delete_ask],
+    ["remote_delete_confirm", fmsp_ctrl.on_remote_delete_confirm],
+    ["remote_delete_cancel", fmsp_ctrl.on_remote_delete_cancel],
+    ["remote_download", fmsp_ctrl.on_remote_download],
+    ["remote_upload_field", fmsp_ctrl.on_remote_upload_field],
+    ["remote_upload", fmsp_ctrl.on_remote_upload],
+    ["remote_rename_ask", fmsp_ctrl.on_remote_rename_ask],
+    ["remote_rename_field", fmsp_ctrl.on_remote_rename_field],
+    ["remote_rename_exec", fmsp_ctrl.on_remote_rename_exec],
+    ["remote_rename_cancel", fmsp_ctrl.on_remote_rename_cancel],
+    ["local_open", fmsp_ctrl.on_local_open],
+    ["local_up", fmsp_ctrl.on_local_up],
+    ["local_back", fmsp_ctrl.on_local_back],
+    ["local_forward", fmsp_ctrl.on_local_forward],
+    ["local_goto", fmsp_ctrl.on_local_goto],
+    ["local_crumb", fmsp_ctrl.on_local_crumb],
+    ["local_view_mode", fmsp_ctrl.on_local_view_mode],
+    ["local_sort", fmsp_ctrl.on_local_sort],
+    ["local_copy_clip", fmsp_ctrl.on_local_copy_clip],
+    ["local_cut_clip", fmsp_ctrl.on_local_cut_clip],
+    ["local_paste", fmsp_ctrl.on_local_paste],
+    ["local_duplicate", fmsp_ctrl.on_local_duplicate],
+    ["local_zip", fmsp_ctrl.on_local_zip],
+    ["local_unzip", fmsp_ctrl.on_local_unzip],
+    ["local_open_system", fmsp_ctrl.on_local_open_system],
+    ["local_props_open", fmsp_ctrl.on_local_props_open],
+    ["local_props_close", fmsp_ctrl.on_local_props_close],
+    ["local_fav_toggle", fmsp_ctrl.on_local_fav_toggle],
+    ["recent_open", fmsp_ctrl.on_recent_open],
+    ["viewer_close", fmsp_ctrl.on_viewer_close],
+    ["viewer_toggle_mode", fmsp_ctrl.on_viewer_toggle_mode],
+    ["viewer_extract_zip", fmsp_ctrl.on_viewer_extract_zip],
+    ["local_refresh", fmsp_ctrl.on_local_refresh],
+    ["local_mkdir_field", fmsp_ctrl.on_local_mkdir_field],
+    ["local_mkdir", fmsp_ctrl.on_local_mkdir],
+    ["local_delete_ask", fmsp_ctrl.on_local_delete_ask],
+    ["local_delete_confirm", fmsp_ctrl.on_local_delete_confirm],
+    ["local_delete_cancel", fmsp_ctrl.on_local_delete_cancel],
+    ["local_rename_ask", fmsp_ctrl.on_local_rename_ask],
+    ["local_rename_field", fmsp_ctrl.on_local_rename_field],
+    ["local_rename_exec", fmsp_ctrl.on_local_rename_exec],
+    ["local_rename_cancel", fmsp_ctrl.on_local_rename_cancel],
+    ["local_send_to_remote", fmsp_ctrl.on_local_send_to_remote],
+    ["local_edit", fmsp_ctrl.on_local_edit],
+    ["editor_change", fmsp_ctrl.on_editor_change],
+    ["editor_save", fmsp_ctrl.on_editor_save],
+    ["editor_close", fmsp_ctrl.on_editor_close],
+    ["editor_discard", fmsp_ctrl.on_editor_discard],
+    ["editor_keep", fmsp_ctrl.on_editor_keep],
+    ["editor_leave_discard", fmsp_ctrl.on_editor_leave_discard],
+    ["editor_leave_cancel", fmsp_ctrl.on_editor_leave_cancel],
+    ["dismiss_toast", fmsp_ctrl.on_dismiss_toast],
+    ];
+    for h in handlers {
+        app = app.handler(string(h[0]), h[1]);
+    }
+    return app;
+}
