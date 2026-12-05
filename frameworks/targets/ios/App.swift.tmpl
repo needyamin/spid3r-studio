@@ -266,6 +266,20 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
         case "ios_open_file":
             let rel = (payload["path"] as? String) ?? ""
             sendCallback(id: reqId, payload: iosOpenFileNative(relPath: rel))
+        case "ios_fs_move_many":
+            let paths = (payload["paths"] as? [String]) ?? []
+            let dest = (payload["dest_dir"] as? String) ?? ""
+            sendCallback(id: reqId, payload: iosFsTransferMany(paths: paths, destDir: dest, move: true))
+        case "ios_fs_copy_many":
+            let paths = (payload["paths"] as? [String]) ?? []
+            let dest = (payload["dest_dir"] as? String) ?? ""
+            sendCallback(id: reqId, payload: iosFsTransferMany(paths: paths, destDir: dest, move: false))
+        case "ios_fs_delete_many":
+            let paths = (payload["paths"] as? [String]) ?? []
+            sendCallback(id: reqId, payload: iosFsDeleteMany(paths: paths))
+        case "ios_export_files":
+            let paths = (payload["paths"] as? [String]) ?? []
+            sendCallback(id: reqId, payload: iosExportFiles(paths: paths))
         default:
             sendCallback(id: reqId, payload: ["ok": false, "error": "unknown native action"])
         }
@@ -641,6 +655,114 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
             return root
         }
         return UIViewController()
+    }
+
+    private func iosFsTransferMany(paths: [String], destDir: String, move: Bool) -> [String: Any] {
+        guard let destResolved = safeIosURL(relPath: destDir) else {
+            return ["ok": false, "error": "invalid destination folder"]
+        }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: destResolved.target, withIntermediateDirectories: true)
+        var done = 0
+        var lastErr = ""
+        for p in paths {
+            guard let src = safeIosURL(relPath: p), !src.cleanRel.isEmpty else { continue }
+            if src.target.path == destResolved.target.path || destResolved.target.path.hasPrefix(src.target.path + "/") {
+                lastErr = "cannot move a folder into itself"
+                continue
+            }
+            var dst = destResolved.target.appendingPathComponent(src.target.lastPathComponent)
+            if dst.path == src.target.path {
+                if move {
+                    done += 1
+                    continue
+                }
+                let base = src.target.deletingPathExtension().lastPathComponent
+                let ext = src.target.pathExtension
+                let copyName = ext.isEmpty ? "\(base)_copy" : "\(base)_copy.\(ext)"
+                dst = destResolved.target.appendingPathComponent(copyName)
+            }
+            var idx = 2
+            while fm.fileExists(atPath: dst.path) {
+                let base = src.target.deletingPathExtension().lastPathComponent
+                let ext = src.target.pathExtension
+                let cand = ext.isEmpty ? "\(base)_\(idx)" : "\(base)_\(idx).\(ext)"
+                dst = destResolved.target.appendingPathComponent(cand)
+                idx += 1
+            }
+            do {
+                if move {
+                    try fm.moveItem(at: src.target, to: dst)
+                } else {
+                    try fm.copyItem(at: src.target, to: dst)
+                }
+                done += 1
+            } catch {
+                lastErr = error.localizedDescription
+            }
+        }
+        if done == 0 && !lastErr.isEmpty {
+            return ["ok": false, "error": lastErr]
+        }
+        return ["ok": true, "count": done]
+    }
+
+    private func iosFsDeleteMany(paths: [String]) -> [String: Any] {
+        let fm = FileManager.default
+        var done = 0
+        var lastErr = ""
+        for p in paths {
+            guard let src = safeIosURL(relPath: p), !src.cleanRel.isEmpty else { continue }
+            do {
+                try fm.removeItem(at: src.target)
+                done += 1
+            } catch {
+                lastErr = error.localizedDescription
+            }
+        }
+        if done == 0 && !lastErr.isEmpty {
+            return ["ok": false, "error": lastErr]
+        }
+        return ["ok": true, "count": done]
+    }
+
+    private func iosExportFiles(paths: [String]) -> [String: Any] {
+        var urls: [URL] = []
+        let fm = FileManager.default
+        for p in paths {
+            guard let src = safeIosURL(relPath: p), !src.cleanRel.isEmpty else { continue }
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: src.target.path, isDirectory: &isDir) {
+                if isDir.boolValue {
+                    // Export files inside selected folder so Save to Photos / Files works cleanly.
+                    if let kids = try? fm.contentsOfDirectory(at: src.target, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+                        for k in kids {
+                            let kd = (try? k.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                            if !kd {
+                                urls.append(k)
+                            }
+                        }
+                    }
+                } else {
+                    urls.append(src.target)
+                }
+            }
+        }
+        guard !urls.isEmpty else {
+            return ["ok": false, "error": "select at least one file to save to Photos or Files"]
+        }
+        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+              let root = scene.windows.first?.rootViewController else {
+            return ["ok": false, "error": "no active iOS window"]
+        }
+        let vc = UIActivityViewController(activityItems: urls, applicationActivities: nil)
+        if let pop = vc.popoverPresentationController {
+            pop.sourceView = root.view
+            pop.sourceRect = CGRect(x: root.view.bounds.midX, y: root.view.bounds.midY, width: 1, height: 1)
+            pop.permittedArrowDirections = []
+        }
+        root.present(vc, animated: true, completion: nil)
+        return ["ok": true, "count": urls.count]
     }
 
     private func notifyWebFSChanged() {

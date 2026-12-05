@@ -145,6 +145,14 @@ body .fmsp-audio-card{gap:10px;}
 body .fmsp-viewer-pre{margin:0;padding:12px;border-radius:10px;background:var(--fmsp-surface);border:1px solid var(--fmsp-border);font-family:ui-monospace,'SF Mono','Cascadia Mono',Menlo,Consolas,monospace;font-size:12.5px;line-height:18px;white-space:pre-wrap;word-break:break-word;max-height:360px;overflow-y:auto;}
 body .fmsp-statusbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:10px;margin-top:auto;border-top:1px solid var(--fmsp-border);font-size:12px;color:var(--fmsp-text-subtle);font-variant-numeric:tabular-nums;flex:0 0 auto;}
 body .fmsp-conn-wrap{max-width:860px;width:100%;min-width:0;margin:0 auto;display:flex;flex-direction:column;gap:12px;}
+body .fmsp-sel-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 10px;border-radius:12px;background:var(--fmsp-primary-tint);border:1px solid rgba(0,122,255,.22);}
+body .fmsp-sel-count{font-size:12.5px;font-weight:700;color:var(--fmsp-primary);margin-right:4px;}
+body .btn.fmsp-pill-danger{background:rgba(255,59,48,.14);color:#FF3B30;border-color:transparent;}
+body .fmsp-chk{width:22px;height:22px;border-radius:50%;border:2px solid #C7C7CC;background:#fff;display:inline-flex;align-items:center;justify-content:center;flex:none;font-size:12px;font-weight:800;color:#fff;}
+body .fmsp-chk-on{background:var(--fmsp-primary);border-color:var(--fmsp-primary);color:#fff;}
+body .fmsp-row-selected{background:var(--fmsp-primary-tint) !important;border-radius:10px;}
+body .fmsp-tile-selected{border-color:var(--fmsp-primary) !important;background:var(--fmsp-primary-tint) !important;}
+body .fmsp-tile-chk-row{width:100%;display:flex;align-items:center;}
 body .fmsp-act-desktop{display:none;}
 body .fmsp-menu-btn{display:inline-flex;flex:none;}
 body .fmsp-drawer-close{display:inline-flex;flex:none;width:32px;height:32px;font-size:15px;}

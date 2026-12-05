@@ -26,7 +26,14 @@ public fn LocalView() -> map {
     let sort_asc = state.get_or("local_sort_asc", true) == true;
     let share_link = string(state.get_or("share_link", ""));
     let clip_path = string(state.get_or("clip_path", ""));
+    let clip_paths = state.get_list("clip_paths");
     let clip_mode = string(state.get_or("clip_mode", ""));
+    let select_mode = state.get_or("select_mode", false) == true;
+    let selected_paths = state.get_list("selected_paths");
+    let selected_set = {};
+    for sp in selected_paths {
+        selected_set[entry_model.normalize_path(string(sp))] = true;
+    }
     let places = state.get_list("places");
     let favorites = state.get_list("favorites");
     let recents = state.get_list("recents");
@@ -278,22 +285,53 @@ public fn LocalView() -> map {
         "cls": "fmsp-breadcrumbs", "gap": 2
     }));
 
-    // 3. Readdle Toolbar: + New · Paste · Sort · Segmented Grid/List Switcher
+    // 3. Readdle Toolbar: + New · Select · Paste · Sort · Segmented Grid/List Switcher
     let tool_left = [
         ui.button("+ New", "quick_open", "primary", {
             "cls": "fmsp-pill fmsp-pill-active",
             "aria_label": "Create new folder or document"
         }),
+        ui.button(if select_mode {
+            "Done" } else {
+            "☑ Select"
+        }, "sel_mode_toggle", if select_mode {
+            "primary" } else {
+            "secondary"
+        }, {
+            "cls": if select_mode {
+                "fmsp-pill fmsp-pill-active" } else {
+                "fmsp-pill"
+            },
+            "aria_label": "Toggle multi-select mode"
+        }),
     ];
-    if clip_path != "" {
-        let paste_lbl = if clip_mode == "cut" {
-            "Move here: " + entry_model.base_name(clip_path)
-        } else {
-            "Paste: " + entry_model.base_name(clip_path)
+    let clip_count = if clip_paths.len() > 0 {
+        clip_paths.len()
+    } elif clip_path != "" {
+        1
+    } else {
+        0
+    };
+    if clip_count > 0 {
+        let first_clip = if clip_paths.len() > 0 {
+            string(clip_paths[0]) } else {
+            clip_path
         };
-        tool_left.push(ui.button(paste_lbl, "local_paste", "secondary", {
+        let paste_lbl = "Paste: " + entry_model.base_name(first_clip);
+        if clip_count > 1 and clip_mode == "cut" {
+            paste_lbl = "Move Here (" + string(clip_count) + ")";
+        } elif clip_count > 1 {
+            paste_lbl = "Paste Here (" + string(clip_count) + ")";
+        } elif clip_mode == "cut" {
+            paste_lbl = "Move Here: " + entry_model.base_name(first_clip);
+        }
+        tool_left.push(ui.button(paste_lbl, "local_paste", "primary", {
             "cls": "fmsp-pill fmsp-pill-active",
-            "aria_label": "Paste from clipboard"
+            "aria_label": "Move or paste items into this folder"
+        }));
+        tool_left.push(ui.button("✕", "clip_clear", "ghost", {
+            "cls": "fmsp-pill",
+            "aria_label": "Cancel move or copy"
         }));
     }
 
@@ -340,6 +378,39 @@ public fn LocalView() -> map {
     ], {
         "cls": "fmsp-toolbar", "gap": 8
     }));
+
+    // 3b. Multi-Select Bulk Action Bar (Move, Copy, Save to Photos/Files, Delete)
+    if select_mode {
+        let sel_n = selected_paths.len();
+        let sel_btns = [
+            ui.node("text", {
+                "text": string(sel_n) + " selected", "cls": "fmsp-sel-count"
+            }, []),
+            ui.button("Select All", "sel_all", "secondary", {
+                "cls": "fmsp-pill"
+            }),
+        ];
+        if sel_n > 0 {
+            sel_btns.push(ui.button("Clear", "sel_clear", "ghost", {
+                "cls": "fmsp-pill"
+            }));
+            sel_btns.push(ui.button("📂 Move", "sel_move_start", "primary", {
+                "cls": "fmsp-pill fmsp-pill-active"
+            }));
+            sel_btns.push(ui.button("📋 Copy", "sel_copy_start", "secondary", {
+                "cls": "fmsp-pill"
+            }));
+            sel_btns.push(ui.button("📤 Photos / Files", "sel_export", "primary", {
+                "cls": "fmsp-pill fmsp-pill-active"
+            }));
+            sel_btns.push(ui.button("🗑 Delete (" + string(sel_n) + ")", "sel_delete_ask", "danger", {
+                "cls": "fmsp-pill fmsp-pill-danger"
+            }));
+        }
+        right_kids.push(ui.row(sel_btns, {
+            "cls": "fmsp-sel-bar", "gap": 6
+        }));
+    }
 
     // 4. Inline Document Viewer / Editor (when a document is open)
     let viewer_panel = build_viewer_panel();
@@ -412,7 +483,9 @@ public fn LocalView() -> map {
                 let tiles = [];
                 for e in visible {
                     let turl = thumb_for(e);
-                    tiles.push(row_comp.WinGridTile(e, build_entry_actions(e, has_remote, true), "local_open", turl));
+                    let ep = entry_model.normalize_path(string(e["path"]));
+                    let is_sel = selected_set.has(ep);
+                    tiles.push(row_comp.WinGridTile(e, build_entry_actions(e, has_remote, true), "local_open", turl, select_mode, is_sel));
                 }
                 right_kids.push(ui.node("column", {
                     "cls": "fmsp-win-grid"
@@ -452,7 +525,9 @@ public fn LocalView() -> map {
                 let rows = [];
                 for e in visible {
                     let turl = thumb_for(e);
-                    rows.push(row_comp.WinDetailsRow(e, build_entry_actions(e, has_remote, false), "local_open", turl));
+                    let ep = entry_model.normalize_path(string(e["path"]));
+                    let is_sel = selected_set.has(ep);
+                    rows.push(row_comp.WinDetailsRow(e, build_entry_actions(e, has_remote, false), "local_open", turl, select_mode, is_sel));
                 }
                 right_kids.push(ui.column(rows, {
                     "cls": "fmsp-win-list", "gap": 0
@@ -512,6 +587,19 @@ public fn LocalView() -> map {
             }), ui.button("Cancel", "quick_close", "ghost")], {
                 "onDismiss": "quick_close"
             })
+        );
+    }
+
+    if state.get_or("confirm_bulk_delete", false) == true and selected_paths.len() > 0 {
+        page_kids.push(
+            ui.confirm(
+                "Delete " + string(selected_paths.len()) + " item(s)?",
+                "All selected files and folders will be permanently removed.",
+                "sel_delete_confirm",
+                "sel_delete_cancel",
+                "Delete All",
+                "Cancel"
+            )
         );
     }
 

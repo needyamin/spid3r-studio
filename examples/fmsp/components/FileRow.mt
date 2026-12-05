@@ -157,7 +157,7 @@ public fn FileRow(e: map, actions: list, open_event: string) -> map {
 }
 
 /// Windows Explorer-style Details row: Icon/Thumb + Name | Type | Size | Modified | Actions.
-public fn WinDetailsRow(e: map, actions: list, open_event: string, thumb_url: string = "") -> map {
+public fn WinDetailsRow(e: map, actions: list, open_event: string, thumb_url: string = "", select_mode: bool = false, is_selected: bool = false) -> map {
     let name = string(e["name"]);
     let path = if e.has("path") {
         string(e["path"]) } else {
@@ -205,26 +205,46 @@ public fn WinDetailsRow(e: map, actions: list, open_event: string, thumb_url: st
             btns.push(action_button(a, name));
         }
     }
-    let name_cell = ui.row([
-        icon_tile,
-        ui.column([
-            ui.node("text", {
-                "text": name, "cls": "fmsp-win-name"
-            }, []),
-            ui.node("text", {
-                "text": metadata_label(e, kind, is_dir_v), "cls": "fmsp-win-sub-mobile"
-            }, []),
-        ], {
-            "gap": 0, "cls": "fmsp-win-name-col"
-        }),
+    let name_kids = [];
+    if select_mode {
+        name_kids.push(ui.node("span", {
+            "cls": if is_selected {
+                "fmsp-chk fmsp-chk-on" } else {
+                "fmsp-chk"
+            },
+            "aria_label": if is_selected {
+                "Selected" } else {
+                "Not selected"
+            }
+        }, [ui.text(if is_selected {
+            "✓" } else {
+            ""
+        }, "caption")]));
+    }
+    name_kids.push(icon_tile);
+    name_kids.push(ui.column([
+        ui.node("text", {
+            "text": name, "cls": "fmsp-win-name"
+        }, []),
+        ui.node("text", {
+            "text": metadata_label(e, kind, is_dir_v), "cls": "fmsp-win-sub-mobile"
+        }, []),
     ], {
+        "gap": 0, "cls": "fmsp-win-name-col"
+    }));
+    let tap_ev = if select_mode {
+        "sel_toggle" } else {
+        open_event
+    };
+    let name_cell = ui.row(name_kids, {
         "cls": "fmsp-win-cell-name",
         "gap": 10,
-        "onTap": open_event,
+        "onTap": tap_ev,
         "arg": path,
         "role": "button",
         "tabindex": "0",
-        "aria_label": if is_dir_v {
+        "aria_label": if select_mode {
+            "Select " + name } elif is_dir_v {
             "Open folder " + name } else {
             "Open " + name
         }
@@ -246,7 +266,10 @@ public fn WinDetailsRow(e: map, actions: list, open_event: string, thumb_url: st
         }),
     ];
     let row_props = {
-        "cls": "fmsp-win-row"
+        "cls": if is_selected {
+            "fmsp-win-row fmsp-row-selected" } else {
+            "fmsp-win-row"
+        }
     };
     if path != "" {
         row_props["key"] = path;
@@ -255,7 +278,7 @@ public fn WinDetailsRow(e: map, actions: list, open_event: string, thumb_url: st
 }
 
 /// Windows Explorer-style Large Icons grid tile (shows real thumbnail for images).
-public fn WinGridTile(e: map, actions: list, open_event: string, thumb_url: string = "") -> map {
+public fn WinGridTile(e: map, actions: list, open_event: string, thumb_url: string = "", select_mode: bool = false, is_selected: bool = false) -> map {
     let name = string(e["name"]);
     let path = if e.has("path") {
         string(e["path"]) } else {
@@ -291,22 +314,43 @@ public fn WinGridTile(e: map, actions: list, open_event: string, thumb_url: stri
             "aria_label": string(kind["type"])
         }, [ui.text(glyph, "body")])
     };
-    let body = ui.column([
-        visual,
-        ui.node("text", {
-            "text": name, "cls": "fmsp-tile-name"
-        }, []),
-        ui.node("text", {
-            "text": sub, "cls": "fmsp-tile-sub"
-        }, []),
-    ], {
+    let body_kids = [];
+    if select_mode {
+        body_kids.push(ui.row([
+            ui.node("span", {
+                "cls": if is_selected {
+                    "fmsp-chk fmsp-chk-on" } else {
+                    "fmsp-chk"
+                }
+            }, [ui.text(if is_selected {
+                "✓" } else {
+                ""
+            }, "caption")]),
+            ui.flex_spacer(),
+        ], {
+            "cls": "fmsp-tile-chk-row"
+        }));
+    }
+    body_kids.push(visual);
+    body_kids.push(ui.node("text", {
+        "text": name, "cls": "fmsp-tile-name"
+    }, []));
+    body_kids.push(ui.node("text", {
+        "text": sub, "cls": "fmsp-tile-sub"
+    }, []));
+    let tap_ev = if select_mode {
+        "sel_toggle" } else {
+        open_event
+    };
+    let body = ui.column(body_kids, {
         "cls": "fmsp-tile-hit",
         "gap": 6,
-        "onTap": open_event,
+        "onTap": tap_ev,
         "arg": path,
         "role": "button",
         "tabindex": "0",
-        "aria_label": if is_dir_v {
+        "aria_label": if select_mode {
+            "Select " + name } elif is_dir_v {
             "Open folder " + name } else {
             "Open " + name
         }
@@ -318,7 +362,11 @@ public fn WinGridTile(e: map, actions: list, open_event: string, thumb_url: stri
         }));
     }
     let props = {
-        "cls": "fmsp-win-tile", "padding": 10
+        "cls": if is_selected {
+            "fmsp-win-tile fmsp-tile-selected" } else {
+            "fmsp-win-tile"
+        },
+        "padding": 10
     };
     if path != "" {
         props["key"] = path;

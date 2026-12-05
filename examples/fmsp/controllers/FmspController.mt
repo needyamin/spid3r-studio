@@ -1328,26 +1328,204 @@ public fn on_local_cut_clip(ev) {
     toast("Cut: " + entry_model.base_name(path), "info");
 }
 
+public fn on_clip_clear(_ev) {
+    state.drop("clip_mode");
+    state.drop("clip_path");
+    state.drop("clip_paths");
+}
+
+public fn on_sel_mode_toggle(_ev) {
+    let cur = state.get_or("select_mode", false) == true;
+    if cur {
+        state.drop("select_mode");
+        state.drop("selected_paths");
+        state.drop("confirm_bulk_delete");
+    } else {
+        state.set("select_mode", true);
+        state.set("selected_paths", []);
+    }
+}
+
+public fn on_sel_toggle(ev) {
+    let raw = arg_of(ev);
+    if raw == "" {
+        return;
+    }
+    let path = entry_model.normalize_path(raw);
+    let cur = state.get_list("selected_paths");
+    let next = [];
+    let found = false;
+    for p in cur {
+        let np = entry_model.normalize_path(string(p));
+        if np == path {
+            found = true;
+        } else {
+            next.push(np);
+        }
+    }
+    if not found {
+        next.push(path);
+    }
+    state.set("selected_paths", next);
+}
+
+public fn on_sel_all(_ev) {
+    let entries = state.get_list("local_entries");
+    let query = string(state.get_or("local_search", ""));
+    let filter = string(state.get_or("local_filter", "all"));
+    let all_p = [];
+    for e in entries {
+        let is_d = e["is_dir"] == true;
+        let cat = entry_model.media_category(string(e["name"]), is_d);
+        if filter == "folders" and not is_d { continue; }
+        if filter == "files" and is_d { continue; }
+        if filter == "images" and cat != "image" { continue; }
+        if filter == "videos" and cat != "video" { continue; }
+        if filter == "audio" and cat != "audio" { continue; }
+        if filter == "docs" and cat != "doc" { continue; }
+        if query != "" and not string(e["name"]).lower().contains(query) { continue; }
+        all_p.push(entry_model.normalize_path(string(e["path"])));
+    }
+    state.set("selected_paths", all_p);
+}
+
+public fn on_sel_clear(_ev) {
+    state.set("selected_paths", []);
+}
+
+public fn on_sel_move_start(_ev) {
+    let sel = state.get_list("selected_paths");
+    if sel.len() == 0 {
+        toast("Select at least one file or folder first", "info");
+        return;
+    }
+    state.set("clip_mode", "cut");
+    state.set("clip_paths", sel);
+    state.set("clip_path", string(sel[0]));
+    state.drop("select_mode");
+    state.drop("selected_paths");
+    toast("Navigate to destination folder and tap Move Here (" + string(sel.len()) + ")", "info");
+}
+
+public fn on_sel_copy_start(_ev) {
+    let sel = state.get_list("selected_paths");
+    if sel.len() == 0 {
+        toast("Select at least one file or folder first", "info");
+        return;
+    }
+    state.set("clip_mode", "copy");
+    state.set("clip_paths", sel);
+    state.set("clip_path", string(sel[0]));
+    state.drop("select_mode");
+    state.drop("selected_paths");
+    toast("Navigate to destination folder and tap Paste Here (" + string(sel.len()) + ")", "info");
+}
+
+public fn on_sel_export(_ev) {
+    let sel = state.get_list("selected_paths");
+    if sel.len() == 0 {
+        toast("Select at least one file first", "info");
+        return;
+    }
+    if active_svc != null and not active_svc.has_native_fs() and state.get_or("ios_fs_active", false) == true {
+        ios_native_call("ios_export_files", json_write({"paths": sel}), "ios_fs_op_done");
+        return;
+    }
+    if active_svc != null {
+        let dir = string(state.get_or("local_path", cfg.downloads_dir()));
+        let res = active_svc.open_with_system(dir);
+        if errors.is_ok_result(res) {
+            toast("Opened folder in system file manager", "success");
+        } else {
+            toast(res["error"].message, "danger");
+        }
+    }
+}
+
+public fn on_sel_delete_ask(_ev) {
+    let sel = state.get_list("selected_paths");
+    if sel.len() == 0 {
+        return;
+    }
+    state.set("confirm_bulk_delete", true);
+}
+
+public fn on_sel_delete_cancel(_ev) {
+    state.drop("confirm_bulk_delete");
+}
+
+public fn on_sel_delete_confirm(_ev) {
+    let sel = state.get_list("selected_paths");
+    state.drop("confirm_bulk_delete");
+    if sel.len() == 0 or active_svc == null {
+        return;
+    }
+    if not active_svc.has_native_fs() and state.get_or("ios_fs_active", false) == true {
+        state.drop("select_mode");
+        state.drop("selected_paths");
+        ios_native_call("ios_fs_delete_many", json_write({"paths": sel}), "ios_fs_op_done");
+        return;
+    }
+    let deleted = 0;
+    for p in sel {
+        let res = active_svc.local_delete(string(p));
+        if errors.is_ok_result(res) {
+            deleted += 1;
+        }
+    }
+    state.drop("select_mode");
+    state.drop("selected_paths");
+    toast("Deleted " + string(deleted) + " item(s)", "success");
+    refresh_local();
+}
+
 public fn on_local_paste(_ev) {
-    let src = string(state.get_or("clip_path", ""));
+    let srcs = state.get_list("clip_paths");
+    let single = string(state.get_or("clip_path", ""));
+    if srcs.len() == 0 and single != "" {
+        srcs = [single];
+    }
     let mode = string(state.get_or("clip_mode", ""));
-    if src == "" or active_svc == null {
+    if srcs.len() == 0 or active_svc == null {
         return;
     }
     let dest = string(state.get_or("local_path", cfg.downloads_dir()));
     let is_cut = mode == "cut";
-    let res = active_svc.local_paste(src, dest, is_cut);
-    if errors.is_ok_result(res) {
+    if not active_svc.has_native_fs() and state.get_or("ios_fs_active", false) == true {
+        let action = if is_cut {
+            "ios_fs_move_many" } else {
+            "ios_fs_copy_many"
+        };
         if is_cut {
             state.drop("clip_mode");
             state.drop("clip_path");
-            toast("Moved: " + entry_model.base_name(src), "success");
+            state.drop("clip_paths");
+        }
+        ios_native_call(action, json_write({"paths": srcs, "dest_dir": dest}), "ios_fs_op_done");
+        return;
+    }
+    let ok_n = 0;
+    let last_err = "";
+    for s in srcs {
+        let res = active_svc.local_paste(string(s), dest, is_cut);
+        if errors.is_ok_result(res) {
+            ok_n += 1;
         } else {
-            toast("Pasted: " + entry_model.base_name(src), "success");
+            last_err = res["error"].message;
+        }
+    }
+    if ok_n > 0 {
+        if is_cut {
+            state.drop("clip_mode");
+            state.drop("clip_path");
+            state.drop("clip_paths");
+            toast("Moved " + string(ok_n) + " item(s)", "success");
+        } else {
+            toast("Pasted " + string(ok_n) + " item(s)", "success");
         }
         refresh_local();
-    } else {
-        toast(res["error"].message, "danger");
+    } else if last_err != "" {
+        toast(last_err, "danger");
     }
 }
 
