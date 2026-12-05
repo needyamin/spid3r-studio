@@ -465,11 +465,26 @@ public fn on_conn_connect(ev) {
 }
 
 public fn on_go_services(_ev) {
+    state.drop("sidebar_open");
     nav.switch_tab(1);
 }
 
 public fn on_go_ftp(_ev) {
+    state.drop("sidebar_open");
     nav.switch_tab(1);
+}
+
+public fn on_sidebar_toggle(_ev) {
+    let cur = state.get_or("sidebar_open", false) == true;
+    if cur {
+        state.drop("sidebar_open");
+    } else {
+        state.set("sidebar_open", true);
+    }
+}
+
+public fn on_sidebar_close(_ev) {
+    state.drop("sidebar_open");
 }
 
 // ---------------------------------------------------------------------
@@ -489,6 +504,7 @@ public fn on_local_filter(ev) {
     if filter == "all" or filter == "folders" or filter == "files" or filter == "recents" or filter == "favorites" or filter == "images" or filter == "videos" or filter == "audio" or filter == "docs" {
         state.set("local_filter", filter);
     }
+    state.drop("sidebar_open");
 }
 
 public fn on_quick_open(_ev) {
@@ -557,21 +573,38 @@ public fn on_conn_add_close(_ev) {
 // ---------------------------------------------------------------------
 
 public fn on_share_start(_ev) {
-    if active_svc != null and not active_svc.has_native_fs() {
-        toast("Start Wi-Fi Transfer from desktop FMSP, then open that link in Safari on iPhone.", "info");
-        return;
-    }
+    state.drop("sidebar_open");
     let existing = string(state.get_or("share_link", ""));
     if existing != "" {
         toast("Sharing is already active", "info");
+        try {
+            br.open_url(existing);
+        } catch (_e) {
+            let _ = _e;
+        }
+        return;
+    }
+    let nonce = br.session_nonce();
+    let share_port = SHARE_PORT;
+    if active_svc != null and not active_svc.has_native_fs() {
+        let js = "(function(){"
+            + "var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.studioNative;"
+            + "function emit(res){if(window.ipc&&window.ipc.postMessage){window.ipc.postMessage(JSON.stringify({event:'ui',payload:{sid:'share_native_started',kind:'click',arg:JSON.stringify(res||{})}}));}}"
+            + "if(!h||typeof h.postMessage!=='function'){emit({ok:false,error:'Wi-Fi Transfer requires the native iOS or Desktop app.'});return;}"
+            + "var id='fmsp_lan_'+Date.now();"
+            + "var prev=window.__studioNativeCallback;"
+            + "window.__studioNativeCallback=function(rid,res){if(rid===id){window.__studioNativeCallback=prev;emit(res);return;}if(typeof prev==='function'){prev(rid,res);}};"
+            + "h.postMessage({id:id,action:'lan_share_start',payload:{port:" + string(share_port) + ",token:" + json_write(nonce) + "}});"
+            + "})();";
+        toast("Starting Wi-Fi Transfer…", "info");
+        br.eval(js);
         return;
     }
     let dir = entry_model.normalize_path(string(state.get_or("local_path", cfg.downloads_dir())));
     if not is_dir(dir) {
         dir = cfg.downloads_dir();
     }
-    let token = br.session_nonce();
-    let res = share.start(dir, SHARE_PORT, token);
+    let res = share.start(dir, SHARE_PORT, nonce);
     if errors.is_ok_result(res) {
         let info = res["value"];
         state.set("share_link", string(info["link"]));
@@ -587,6 +620,57 @@ public fn on_share_start(_ev) {
     } else {
         toast(res["error"].message, "danger");
     }
+}
+
+public fn on_share_native_started(ev) {
+    let raw = "";
+    if ev != null and type_of(ev) == "map" and ev.has("arg") {
+        raw = string(ev["arg"]);
+    }
+    if raw == "" {
+        toast("Wi-Fi Transfer failed to start", "danger");
+        return;
+    }
+    let parsed = json_parse(raw);
+    if parsed.is_err() {
+        toast("Wi-Fi Transfer returned invalid response", "danger");
+        return;
+    }
+    let info = parsed.unwrap();
+    if type_of(info) != "map" or info.get("ok") != true {
+        let err = if type_of(info) == "map" and info.has("error") {
+            string(info["error"])
+        } else {
+            "Wi-Fi Transfer failed to start"
+        };
+        toast(err, "danger");
+        return;
+    }
+    let link = string(info["link"]);
+    let default_port = SHARE_PORT;
+    let port = if info.has("port") {
+        string(info["port"])
+    } else {
+        string(default_port)
+    };
+    state.set("share_link", link);
+    state.set("share_port", port);
+    state.set("share_dir", "ios://Documents/FMSP");
+    toast("Wi-Fi Transfer live: " + link, "success");
+    try {
+        br.open_url(link);
+    } catch (_e) {
+        let _ = _e;
+    }
+    sync_state();
+}
+
+public fn on_share_native_stopped(_ev) {
+    state.drop("share_link");
+    state.drop("share_port");
+    state.drop("share_dir");
+    toast("Sharing stopped", "success");
+    sync_state();
 }
 
 public fn on_share_open(_ev) {
@@ -615,6 +699,19 @@ public fn on_share_copy(_ev) {
 }
 
 public fn on_share_stop(_ev) {
+    if active_svc != null and not active_svc.has_native_fs() {
+        let js = "(function(){"
+            + "var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.studioNative;"
+            + "if(h&&typeof h.postMessage==='function'){h.postMessage({id:'',action:'lan_share_stop',payload:{}});}"
+            + "})();";
+        br.eval(js);
+        state.drop("share_link");
+        state.drop("share_port");
+        state.drop("share_dir");
+        toast("Sharing stopped", "success");
+        sync_state();
+        return;
+    }
     let sdir = string(state.get_or("share_dir", cfg.downloads_dir()));
     let res = share.stop(sdir);
     if errors.is_ok_result(res) {
@@ -991,6 +1088,7 @@ public fn on_local_forward(_ev) {
 }
 
 public fn on_local_goto(ev) {
+    state.drop("sidebar_open");
     let target = arg_of(ev);
     if target != "" {
         switch_local(target);

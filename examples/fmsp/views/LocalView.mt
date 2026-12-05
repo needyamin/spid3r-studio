@@ -30,6 +30,7 @@ public fn LocalView() -> map {
     let places = state.get_list("places");
     let favorites = state.get_list("favorites");
     let recents = state.get_list("recents");
+    let sidebar_open = state.get_or("sidebar_open", false) == true;
 
     let folders_n = 0;
     let files_n = 0;
@@ -128,6 +129,11 @@ public fn LocalView() -> map {
             ], {
                 "gap": 0
             }),
+            ui.flex_spacer(),
+            ui.iconbutton("✕", "sidebar_close", "surface", {
+                "cls": "fmsp-drawer-close",
+                "aria_label": "Close sidebar"
+            }),
         ], {
             "cls": "fmsp-brand-bar", "gap": 10
         }),
@@ -207,6 +213,10 @@ public fn LocalView() -> map {
     // 1. Top Header: Navigation + Title + Search + Actions
     right_kids.push(ui.row([
         ui.row([
+            ui.iconbutton("☰", "sidebar_toggle", "surface", {
+                "cls": "fmsp-menu-btn",
+                "aria_label": "Toggle sidebar"
+            }),
             ui.iconbutton("←", "local_back", "surface", {
                 "aria_label": "Back"
             }),
@@ -462,16 +472,27 @@ public fn LocalView() -> map {
     // =========================================================================
     // COMBINE 2-PANE WORKSPACE + FLOATING + BUTTON + MODALS
     // =========================================================================
+    let ws_kids = [];
+    if sidebar_open {
+        ws_kids.push(ui.button("", "sidebar_close", "ghost", {
+            "cls": "fmsp-drawer-backdrop",
+            "aria_label": "Close sidebar"
+        }));
+    }
+    ws_kids.push(ui.column(left_kids, {
+        "cls": if sidebar_open {
+            "fmsp-sidebar fmsp-sidebar-open"
+        } else {
+            "fmsp-sidebar"
+        },
+        "gap": 10
+    }));
+    ws_kids.push(ui.column(right_kids, {
+        "cls": "fmsp-explorer", "gap": 12
+    }));
     let workspace = ui.node("column", {
         "cls": "fmsp-workspace"
-    }, [
-        ui.column(left_kids, {
-            "cls": "fmsp-sidebar", "gap": 10
-        }),
-        ui.column(right_kids, {
-            "cls": "fmsp-explorer", "gap": 12
-        }),
-    ]);
+    }, ws_kids);
 
     let page_kids = [
         workspace,

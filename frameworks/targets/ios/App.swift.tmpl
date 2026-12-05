@@ -2,6 +2,7 @@
 // durable Application Support storage (A-46), native capabilities (A-05), and deep links (A-53).
 import Foundation
 import LocalAuthentication
+import Network
 import Security
 import SwiftUI
 import UIKit
@@ -58,6 +59,7 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
     private var pageLoaded = false
     private var pendingDeepLinks: [String] = []
     private let serviceId: String = Bundle.main.bundleIdentifier ?? "appstudio.default"
+    private var lanServer: StudioLanServer?
 
     func attach(webView: WKWebView) {
         self.webView = webView
@@ -231,6 +233,14 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
             let taskId = (payload["task_id"] as? String) ?? ""
             let interval = (payload["interval_sec"] as? Int) ?? 60
             sendCallback(id: reqId, payload: ["ok": !taskId.isEmpty, "capability": "background_task", "task_id": taskId, "interval_sec": interval])
+        case "lan_share_start":
+            let port = (payload["port"] as? Int) ?? 8765
+            let token = (payload["token"] as? String) ?? UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased()
+            startLanShare(reqId: reqId, preferredPort: port, token: String(token))
+        case "lan_share_stop":
+            lanServer?.stop()
+            lanServer = nil
+            sendCallback(id: reqId, payload: ["ok": true])
         default:
             sendCallback(id: reqId, payload: ["ok": false, "error": "unknown native action"])
         }
@@ -372,6 +382,57 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
         }
     }
 
+    // MARK: - Native iOS Wi-Fi Transfer Server (Network.framework)
+
+    private func startLanShare(reqId: String, preferredPort: Int, token: String) {
+        if let existing = lanServer, existing.isRunning {
+            sendCallback(id: reqId, payload: [
+                "ok": true,
+                "link": existing.link,
+                "port": existing.boundPort,
+                "host": existing.hostIP,
+            ])
+            return
+        }
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            sendCallback(id: reqId, payload: ["ok": false, "error": "iOS Documents directory unavailable"])
+            return
+        }
+        let shareRoot = docs.appendingPathComponent("FMSP", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: shareRoot, withIntermediateDirectories: true)
+            let readme = shareRoot.appendingPathComponent("Welcome.txt")
+            if !FileManager.default.fileExists(atPath: readme.path) {
+                let note = "FMSP Wi-Fi Transfer is active on this iPhone.\nUpload files from any browser on the same Wi-Fi network.\n"
+                try? Data(note.utf8).write(to: readme)
+            }
+        } catch {
+            sendCallback(id: reqId, payload: ["ok": false, "error": "cannot prepare share folder: \(error.localizedDescription)"])
+            return
+        }
+        let srv = StudioLanServer(rootURL: shareRoot, token: token)
+        self.lanServer = srv
+        srv.start(preferredPort: preferredPort) { [weak self] ok, errMsg in
+            Task { @MainActor in
+                guard let self else { return }
+                if ok {
+                    self.sendCallback(id: reqId, payload: [
+                        "ok": true,
+                        "link": srv.link,
+                        "port": srv.boundPort,
+                        "host": srv.hostIP,
+                    ])
+                } else {
+                    self.lanServer = nil
+                    self.sendCallback(id: reqId, payload: [
+                        "ok": false,
+                        "error": errMsg.isEmpty ? "failed to start Wi-Fi Transfer server" : errMsg,
+                    ])
+                }
+            }
+        }
+    }
+
     // MARK: - Share Sheet (A-05)
 
     private func presentShareSheet(title: String, text: String, urlStr: String) {
@@ -486,4 +547,524 @@ private final class StudioSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}
+}
+
+// MARK: - Native iOS LAN Wi-Fi Transfer HTTP Server
+
+private final class StudioLanServer: @unchecked Sendable {
+    private let rootURL: URL
+    private let token: String
+    private let queue = DispatchQueue(label: "sh.appstudio.lanshare", qos: .userInitiated)
+    private var listener: NWListener?
+    private var startSettled = false
+    private(set) var isRunning = false
+    private(set) var boundPort: Int = 8765
+    private(set) var hostIP: String = "127.0.0.1"
+
+    var link: String {
+        return "http://\(hostIP):\(boundPort)/?token=\(token)"
+    }
+
+    init(rootURL: URL, token: String) {
+        self.rootURL = rootURL.standardizedFileURL
+        self.token = token
+    }
+
+    func start(preferredPort: Int, completion: @escaping @Sendable (Bool, String) -> Void) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.hostIP = Self.detectWifiIPv4() ?? "127.0.0.1"
+            self.tryBind(port: preferredPort, remaining: 10, completion: completion)
+        }
+    }
+
+    func stop() {
+        queue.async { [weak self] in
+            self?.isRunning = false
+            self?.listener?.cancel()
+            self?.listener = nil
+        }
+    }
+
+    private func tryBind(port: Int, remaining: Int, completion: @escaping @Sendable (Bool, String) -> Void) {
+        guard remaining > 0, port >= 1024, port <= 65535, let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
+            completion(false, "no free local port available")
+            return
+        }
+        do {
+            let params = NWParameters.tcp
+            params.allowLocalEndpointReuse = true
+            let l = try NWListener(using: params, on: nwPort)
+            self.startSettled = false
+            l.stateUpdateHandler = { [weak self] state in
+                guard let self, !self.startSettled else { return }
+                switch state {
+                case .ready:
+                    self.startSettled = true
+                    self.isRunning = true
+                    self.boundPort = Int(l.port?.rawValue ?? UInt16(port))
+                    completion(true, "")
+                case .failed(let err):
+                    self.startSettled = true
+                    l.cancel()
+                    if remaining > 1 {
+                        self.tryBind(port: port + 1, remaining: remaining - 1, completion: completion)
+                    } else {
+                        completion(false, err.localizedDescription)
+                    }
+                default:
+                    break
+                }
+            }
+            l.newConnectionHandler = { [weak self] conn in
+                self?.handle(connection: conn)
+            }
+            self.listener = l
+            l.start(queue: queue)
+        } catch {
+            if remaining > 1 {
+                tryBind(port: port + 1, remaining: remaining - 1, completion: completion)
+            } else {
+                completion(false, error.localizedDescription)
+            }
+        }
+    }
+
+    private static func detectWifiIPv4() -> String? {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+        var fallback: String?
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = ptr {
+            let iface = cur.pointee
+            if let addr = iface.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) {
+                let name = String(cString: iface.ifa_name)
+                var hostBuf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                let rc = getnameinfo(
+                    addr,
+                    socklen_t(addr.pointee.sa_len),
+                    &hostBuf,
+                    socklen_t(hostBuf.count),
+                    nil,
+                    0,
+                    NI_NUMERICHOST
+                )
+                if rc == 0 {
+                    let nul = hostBuf.firstIndex(of: 0) ?? hostBuf.count
+                    let ip = String(decoding: hostBuf.prefix(nul).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                    if !ip.hasPrefix("127.") && !ip.hasPrefix("169.254.") {
+                        if name == "en0" {
+                            return ip
+                        }
+                        if fallback == nil {
+                            fallback = ip
+                        }
+                    }
+                }
+            }
+            ptr = iface.ifa_next
+        }
+        return fallback
+    }
+
+    private func handle(connection: NWConnection) {
+        connection.start(queue: queue)
+        readRequest(connection: connection, buffer: Data())
+    }
+
+    private func readRequest(connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            if error != nil {
+                connection.cancel()
+                return
+            }
+            var buf = buffer
+            if let d = data, !d.isEmpty {
+                buf.append(d)
+            }
+            let sep = Data("\r\n\r\n".utf8)
+            if let range = buf.range(of: sep) {
+                let headData = buf.subdata(in: 0..<range.lowerBound)
+                let bodySoFar = buf.subdata(in: range.upperBound..<buf.count)
+                let headStr = String(data: headData, encoding: .utf8) ?? ""
+                let lines = headStr.components(separatedBy: "\r\n")
+                var contentLen = 0
+                for line in lines.dropFirst() {
+                    if let colon = line.firstIndex(of: ":") {
+                        let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                        if k == "content-length" {
+                            let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                            contentLen = Int(v) ?? 0
+                        }
+                    }
+                }
+                if contentLen > 67_108_864 {
+                    self.sendText(connection, status: 413, body: "Payload Too Large")
+                    return
+                }
+                if bodySoFar.count < contentLen && !isComplete {
+                    self.readRequest(connection: connection, buffer: buf)
+                    return
+                }
+                let body = bodySoFar.prefix(contentLen)
+                self.dispatch(connection: connection, lines: lines, body: Data(body))
+                return
+            }
+            if isComplete || buf.count > 32768 {
+                connection.cancel()
+                return
+            }
+            self.readRequest(connection: connection, buffer: buf)
+        }
+    }
+
+    private func dispatch(connection: NWConnection, lines: [String], body: Data) {
+        guard let reqLine = lines.first else {
+            sendText(connection, status: 400, body: "Bad Request")
+            return
+        }
+        let parts = reqLine.split(separator: " ", omittingEmptySubsequences: true)
+        guard parts.count >= 2 else {
+            sendText(connection, status: 400, body: "Bad Request")
+            return
+        }
+        let method = String(parts[0]).uppercased()
+        let rawTarget = String(parts[1])
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            if let colon = line.firstIndex(of: ":") {
+                let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                headers[k] = v
+            }
+        }
+        if method == "OPTIONS" {
+            sendResponse(connection, status: 204, contentType: "text/plain", body: Data())
+            return
+        }
+
+        let comps = URLComponents(string: "http://localhost" + rawTarget)
+        let path = comps?.path ?? "/"
+        var query: [String: String] = [:]
+        for item in comps?.queryItems ?? [] {
+            query[item.name] = item.value ?? ""
+        }
+        let supplied = query["token"] ?? headers["x-fmsp-token"] ?? ""
+        if !token.isEmpty && supplied != token {
+            sendText(connection, status: 403, body: "Forbidden: invalid Wi-Fi Transfer token")
+            return
+        }
+
+        if method == "GET" && (path == "/" || path == "/index.html") {
+            let html = Self.webFileManagerHTML(token: token)
+            sendResponse(connection, status: 200, contentType: "text/html; charset=utf-8", body: Data(html.utf8))
+            return
+        }
+        if method == "GET" && path == "/api/list" {
+            handleList(connection: connection, relPath: query["path"] ?? "")
+            return
+        }
+        if method == "GET" && path == "/api/download" {
+            handleDownload(connection: connection, relPath: query["path"] ?? "", rangeHeader: headers["range"])
+            return
+        }
+        if method == "POST" && path.hasPrefix("/upload/") {
+            let rawName = String(path.dropFirst("/upload/".count))
+            handleUpload(connection: connection, relDir: query["path"] ?? "", rawName: rawName, body: body)
+            return
+        }
+        if method == "POST" && path == "/api/mkdir" {
+            handleMkdir(connection: connection, relPath: query["path"] ?? "")
+            return
+        }
+        if method == "POST" && path == "/api/delete" {
+            handleDelete(connection: connection, relPath: query["path"] ?? "")
+            return
+        }
+        if method == "POST" && path == "/api/rename" {
+            handleRename(connection: connection, relPath: query["path"] ?? "", newName: query["to"] ?? "")
+            return
+        }
+        sendText(connection, status: 404, body: "Not Found")
+    }
+
+    private func safeURL(for relPath: String) -> URL? {
+        let trimmed = relPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if trimmed.isEmpty {
+            return rootURL
+        }
+        let parts = trimmed.split(separator: "/").map(String.init)
+        for p in parts {
+            if p.isEmpty || p == "." || p == ".." {
+                return nil
+            }
+        }
+        let target = parts.reduce(rootURL) { $0.appendingPathComponent($1) }.standardizedFileURL
+        guard target.path == rootURL.path || target.path.hasPrefix(rootURL.path + "/") else {
+            return nil
+        }
+        return target
+    }
+
+    private func handleList(connection: NWConnection, relPath: String) {
+        guard let dir = safeURL(for: relPath) else {
+            sendJSON(connection, status: 400, obj: ["ok": false, "error": "invalid path"])
+            return
+        }
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            sendJSON(connection, status: 404, obj: ["ok": false, "error": "folder not found"])
+            return
+        }
+        let cleanRel = relPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var entries: [[String: Any]] = []
+        for url in items {
+            let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
+            let isDir = vals?.isDirectory ?? false
+            let size = vals?.fileSize ?? 0
+            let name = url.lastPathComponent
+            let childRel = cleanRel.isEmpty ? name : "\(cleanRel)/\(name)"
+            entries.append([
+                "name": name,
+                "path": childRel,
+                "is_dir": isDir,
+                "size": size,
+                "ext": isDir ? "" : url.pathExtension.lowercased(),
+            ])
+        }
+        entries.sort { a, b in
+            let ad = (a["is_dir"] as? Bool) ?? false
+            let bd = (b["is_dir"] as? Bool) ?? false
+            if ad != bd { return ad }
+            return ((a["name"] as? String) ?? "").lowercased() < ((b["name"] as? String) ?? "").lowercased()
+        }
+        sendJSON(connection, status: 200, obj: ["ok": true, "path": cleanRel, "entries": entries])
+    }
+
+    private func handleDownload(connection: NWConnection, relPath: String, rangeHeader: String?) {
+        guard let url = safeURL(for: relPath),
+              let data = try? Data(contentsOf: url) else {
+            sendText(connection, status: 404, body: "File not found")
+            return
+        }
+        let mime = Self.mimeType(for: url.pathExtension)
+        let total = data.count
+        if let rh = rangeHeader, rh.lowercased().hasPrefix("bytes=") {
+            let spec = String(rh.dropFirst(6)).split(separator: "-").map(String.init)
+            let start = max(0, Int(spec.first ?? "0") ?? 0)
+            let end = spec.count > 1 && !spec[1].isEmpty ? min(total - 1, Int(spec[1]) ?? (total - 1)) : (total - 1)
+            if start <= end && start < total {
+                let slice = data.subdata(in: start..<(end + 1))
+                sendResponse(
+                    connection,
+                    status: 206,
+                    contentType: mime,
+                    body: slice,
+                    extraHeaders: [
+                        "Accept-Ranges": "bytes",
+                        "Content-Range": "bytes \(start)-\(end)/\(total)",
+                    ]
+                )
+                return
+            }
+        }
+        sendResponse(
+            connection,
+            status: 200,
+            contentType: mime,
+            body: data,
+            extraHeaders: ["Accept-Ranges": "bytes"]
+        )
+    }
+
+    private func handleUpload(connection: NWConnection, relDir: String, rawName: String, body: Data) {
+        let decoded = rawName.removingPercentEncoding ?? rawName
+        let cleanName = decoded.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "..", with: "_")
+        guard !cleanName.isEmpty,
+              let dir = safeURL(for: relDir) else {
+            sendJSON(connection, status: 400, obj: ["ok": false, "error": "invalid upload target"])
+            return
+        }
+        let dest = dir.appendingPathComponent(cleanName)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try body.write(to: dest, options: .atomic)
+            sendJSON(connection, status: 200, obj: ["ok": true, "name": cleanName, "size": body.count])
+        } catch {
+            sendJSON(connection, status: 500, obj: ["ok": false, "error": error.localizedDescription])
+        }
+    }
+
+    private func handleMkdir(connection: NWConnection, relPath: String) {
+        guard let url = safeURL(for: relPath) else {
+            sendJSON(connection, status: 400, obj: ["ok": false, "error": "invalid folder name"])
+            return
+        }
+        do {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            sendJSON(connection, status: 200, obj: ["ok": true])
+        } catch {
+            sendJSON(connection, status: 500, obj: ["ok": false, "error": error.localizedDescription])
+        }
+    }
+
+    private func handleDelete(connection: NWConnection, relPath: String) {
+        guard let url = safeURL(for: relPath), url.path != rootURL.path else {
+            sendJSON(connection, status: 400, obj: ["ok": false, "error": "cannot delete root"])
+            return
+        }
+        do {
+            try FileManager.default.removeItem(at: url)
+            sendJSON(connection, status: 200, obj: ["ok": true])
+        } catch {
+            sendJSON(connection, status: 500, obj: ["ok": false, "error": error.localizedDescription])
+        }
+    }
+
+    private func handleRename(connection: NWConnection, relPath: String, newName: String) {
+        let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "..", with: "_")
+        guard !clean.isEmpty,
+              let src = safeURL(for: relPath),
+              src.path != rootURL.path else {
+            sendJSON(connection, status: 400, obj: ["ok": false, "error": "invalid rename"])
+            return
+        }
+        let dst = src.deletingLastPathComponent().appendingPathComponent(clean)
+        do {
+            try FileManager.default.moveItem(at: src, to: dst)
+            sendJSON(connection, status: 200, obj: ["ok": true])
+        } catch {
+            sendJSON(connection, status: 500, obj: ["ok": false, "error": error.localizedDescription])
+        }
+    }
+
+    private func sendText(_ connection: NWConnection, status: Int, body: String) {
+        sendResponse(connection, status: status, contentType: "text/plain; charset=utf-8", body: Data(body.utf8))
+    }
+
+    private func sendJSON(_ connection: NWConnection, status: Int, obj: [String: Any]) {
+        let data = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{\"ok\":false}".utf8)
+        sendResponse(connection, status: status, contentType: "application/json; charset=utf-8", body: data)
+    }
+
+    private func sendResponse(
+        _ connection: NWConnection,
+        status: Int,
+        contentType: String,
+        body: Data,
+        extraHeaders: [String: String] = [:]
+    ) {
+        let reason = status == 200 ? "OK" : (status == 206 ? "Partial Content" : (status == 204 ? "No Content" : "Error"))
+        var head = "HTTP/1.1 \(status) \(reason)\r\n"
+        head += "Content-Type: \(contentType)\r\n"
+        head += "Content-Length: \(body.count)\r\n"
+        head += "Access-Control-Allow-Origin: *\r\n"
+        head += "Cache-Control: no-store\r\n"
+        for (k, v) in extraHeaders {
+            head += "\(k): \(v)\r\n"
+        }
+        head += "Connection: close\r\n\r\n"
+        var out = Data(head.utf8)
+        out.append(body)
+        connection.send(content: out, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    private static func mimeType(for ext: String) -> String {
+        switch ext.lowercased() {
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "svg": return "image/svg+xml"
+        case "mp4", "m4v": return "video/mp4"
+        case "mov": return "video/quicktime"
+        case "webm": return "video/webm"
+        case "mp3": return "audio/mpeg"
+        case "wav": return "audio/wav"
+        case "m4a", "aac": return "audio/mp4"
+        case "ogg": return "audio/ogg"
+        case "pdf": return "application/pdf"
+        case "txt", "md", "log", "csv": return "text/plain; charset=utf-8"
+        case "json": return "application/json; charset=utf-8"
+        case "html", "htm": return "text/html; charset=utf-8"
+        default: return "application/octet-stream"
+        }
+    }
+
+    private static func webFileManagerHTML(token: String) -> String {
+        return """
+        <!doctype html>
+        <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+        <title>FMSP Wi-Fi Transfer</title>
+        <style>
+        *{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;background:#F2F2F7;color:#1C1C1E}
+        .bar{position:sticky;top:0;background:#fff;border-bottom:1px solid #E5E5EA;padding:12px 16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;z-index:10}
+        .title{font-weight:700;font-size:17px;flex:1}.btn{border:none;border-radius:10px;padding:9px 14px;font-weight:600;font-size:14px;cursor:pointer;background:#007AFF;color:#fff}
+        .btn.sec{background:#E5E5EA;color:#1C1C1E}.btn.del{background:#FF3B30;color:#fff}
+        .wrap{max-width:920px;margin:16px auto;padding:0 14px}.card{background:#fff;border-radius:14px;border:1px solid #E5E5EA;overflow:hidden}
+        .row{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid #F2F2F7}.row:last-child{border-bottom:none}
+        .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;cursor:pointer}
+        .meta{font-size:12px;color:#6E6E73}.preview{margin-top:14px;background:#fff;border-radius:14px;border:1px solid #E5E5EA;padding:14px;display:none}
+        .preview img,.preview video,.preview audio,.preview iframe{max-width:100%;border-radius:10px;display:block;margin:8px auto}
+        .preview iframe{width:100%;height:70vh;border:1px solid #E5E5EA}
+        </style></head><body>
+        <div class="bar"><div class="title" id="crumb">FMSP Wi-Fi Transfer</div>
+        <button class="btn sec" id="upBtn">Up</button>
+        <button class="btn sec" id="mkBtn">+ Folder</button>
+        <label class="btn">Upload<input id="up" type="file" multiple style="display:none"></label></div>
+        <div class="wrap"><div class="card" id="list">Loading…</div>
+        <div class="preview" id="prev"></div></div>
+        <script>
+        const T='\(token)';let cur='';
+        const q=p=>'?token='+encodeURIComponent(T)+(p?'&path='+encodeURIComponent(p):'');
+        async function load(p){
+          cur=p||'';document.getElementById('crumb').textContent='FMSP / '+(cur||'Home');
+          const r=await fetch('/api/list'+q(cur));const j=await r.json();
+          const el=document.getElementById('list');el.innerHTML='';
+          if(!j.ok||!j.entries.length){el.innerHTML='<div class="row"><span class="meta">Empty folder — tap Upload to add files.</span></div>';return;}
+          j.entries.forEach(e=>{
+            const row=document.createElement('div');row.className='row';
+            const nm=document.createElement('div');nm.className='name';
+            nm.textContent=(e.is_dir?'📁 ':'📄 ')+e.name;
+            nm.onclick=()=>e.is_dir?load(e.path):openFile(e);
+            const mt=document.createElement('span');mt.className='meta';
+            mt.textContent=e.is_dir?'Folder':(e.size>1048576?(e.size/1048576).toFixed(1)+' MB':Math.max(1,Math.round(e.size/1024))+' KB');
+            const dl=document.createElement('button');dl.className='btn sec';dl.textContent=e.is_dir?'Open':'View';
+            dl.onclick=()=>e.is_dir?load(e.path):openFile(e);
+            const rm=document.createElement('button');rm.className='btn del';rm.textContent='Delete';
+            rm.onclick=async()=>{if(!confirm('Delete '+e.name+'?'))return;await fetch('/api/delete'+q(e.path),{method:'POST'});load(cur);};
+            row.append(nm,mt,dl,rm);el.append(row);
+          });
+        }
+        function openFile(e){
+          const url='/api/download'+q(e.path);const p=document.getElementById('prev');p.style.display='block';
+          const ext=(e.ext||'').toLowerCase();
+          let inner='';
+          if(['png','jpg','jpeg','gif','webp','svg'].includes(ext)) inner='<img src="'+url+'">';
+          else if(['mp4','mov','webm','m4v'].includes(ext)) inner='<video controls playsinline webkit-playsinline src="'+url+'"></video>';
+          else if(['mp3','wav','m4a','aac','ogg'].includes(ext)) inner='<audio controls src="'+url+'"></audio>';
+          else if(ext==='pdf') inner='<iframe src="'+url+'"></iframe>';
+          else inner='<p><a class="btn" href="'+url+'" download>Download '+e.name+'</a></p>';
+          p.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center"><strong>'+e.name+'</strong><a class="btn sec" href="'+url+'" download>Download</a></div>'+inner;
+        }
+        document.getElementById('upBtn').onclick=()=>{if(!cur)return;const i=cur.lastIndexOf('/');load(i>0?cur.slice(0,i):'');};
+        document.getElementById('mkBtn').onclick=async()=>{const n=prompt('New folder name');if(!n)return;await fetch('/api/mkdir'+q(cur?cur+'/'+n:n),{method:'POST'});load(cur);};
+        document.getElementById('up').onchange=async ev=>{
+          for(const f of ev.target.files){await fetch('/upload/'+encodeURIComponent(f.name)+q(cur),{method:'POST',body:f});}
+          ev.target.value='';load(cur);
+        };
+        load('');
+        </script></body></html>
+        """
+    }
 }

@@ -16,10 +16,14 @@
     <array>
 {{IOS_ORIENTATIONS_XML}}
     </array>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>{{APP_NAME_XML}} uses your local Wi-Fi network to transfer files with nearby devices.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsArbitraryLoads</key>
         {{IOS_ATS_ARBITRARY}}
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
     </dict>{{IOS_URL_TYPES_XML}}
 </dict>
 </plist>
