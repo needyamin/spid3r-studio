@@ -43,6 +43,10 @@ AGENTS.md
 bugs.html
 plan.html
 
+# Local design deliverables & working output (never push to GitHub)
+deliverables/
+.preview/
+
 # User apps are created anywhere on disk now; keep any legacy local apps out of git
 workspace/
 examples/LiveTV/

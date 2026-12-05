@@ -5,97 +5,158 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Spid3r Studio — Complete Developer Guidelines &amp; Architecture Reference</title>
 <style>
+  /* ===================================================================
+     DESIGN TOKENS — Spid3r Studio docs system (Laravel documentation idiom)
+     White surfaces, one green accent, neutral grey borders.
+     #1a7f4b on white is 5.02:1, and white on #1a7f4b is also 5.02:1 — the
+     green carries both text and button labels, so no darker text variant.
+     #00BFFF is 2.12:1 on white: decorative-only in light, the accent in dark
+     (8.76:1 on --bg). Green in light, sky in dark.
+     =================================================================== */
   :root {
-    --bg: #f7f9fc;
-    --surface: #ffffff;
-    --surface-2: #eef2f8;
-    --border: #dce3ee;
-    --text: #0f172a;
-    --muted: #475569;
-    --primary: #1d4e7a;
-    --accent: #326791;
-    --primary-soft: rgba(29,78,122,0.10);
-    --ok: #15803d;
-    --warn: #b45309;
-    --err: #b91c1c;
-    --code-bg: #0f172a;
-    --code-fg: #e2e8f0;
-    --shadow: 0 4px 20px rgba(15,23,42,0.05);
-    --radius: 10px;
-    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", sans-serif;
-    --mono: ui-monospace, "Cascadia Mono", "Fira Code", Menlo, Consolas, monospace;
+    --bg: #FFFFFF;
+    --surface: #FAFAFA;
+    --surface-2: #F3F4F6;
+    --border: #E4E4E7;
+    --text: #18181B;
+    --muted: #5B6472;
+    --primary: #1a7f4b;
+    --primary-strong: #146640;
+    --accent: #1a7f4b;
+    --primary-soft: #E9F6EF;
+    --sky: #00BFFF;
+    --ok: #15803D;
+    --warn: #B45309;
+    --err: #DC2626;
+    --code-bg: #F6F8FA;
+    --code-fg: #24292F;
+    --shadow: 0 1px 2px rgba(16,24,40,.06), 0 4px 12px rgba(16,24,40,.06);
+    --radius: 8px;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    --link: #1a7f4b;
+    --link-hover: #146640;
+    --badge-bg: #1a7f4b;
+    --badge-fg: #FFFFFF;
+    --focus: #1a7f4b;
+    --radius-sm: 4px;
+    --radius-pill: 999px;
   }
   [data-theme="dark"] {
-    --bg: #0d1520;
-    --surface: #16202e;
-    --surface-2: #1d2939;
-    --border: #2b3a4d;
-    --text: #e8eef5;
-    --muted: #9aa9bd;
-    --primary: #8ab4d8;
-    --accent: #6f9fc4;
-    --primary-soft: rgba(138,180,216,0.12);
-    --ok: #5fca92;
-    --warn: #e0a355;
-    --err: #ef8d8d;
-    --code-bg: #070c14;
-    --code-fg: #e2e8f0;
-    --shadow: 0 6px 24px rgba(0,0,0,0.35);
+    --bg: #111318;
+    --surface: #171A21;
+    --surface-2: #1F232B;
+    --border: #2A2F3A;
+    --text: #F2F3F5;
+    --muted: #9AA3AF;
+    --primary: #3FBF7F;
+    --primary-strong: #4ADE80;
+    --accent: #00BFFF;
+    --primary-soft: #0C2A1E;
+    --sky: #00BFFF;
+    --ok: #4ADE80;
+    --warn: #FBBF24;
+    --err: #F87171;
+    --code-bg: #0B0D11;
+    --code-fg: #E6EDF3;
+    --shadow: 0 1px 2px rgba(0,0,0,.6), 0 8px 24px rgba(0,0,0,.5);
+    --link: #4ADE80;
+    --link-hover: #3FBF7F;
+    --badge-bg: #1a7f4b;
+    --badge-fg: #FFFFFF;
+    --focus: #00BFFF;
   }
   * { box-sizing: border-box; }
   html { scroll-behavior: smooth; }
   body {
     margin: 0;
     font-family: var(--font);
+    font-size: 16px;
     background: var(--bg);
     color: var(--text);
-    line-height: 1.6;
+    line-height: 1.65;
   }
-  a { color: var(--primary); text-decoration: none; }
-  a:hover { text-decoration: underline; }
+  a { color: var(--link); text-decoration: none; }
+  a:hover { color: var(--link-hover); text-decoration: underline; }
+  /* Inline code also sits on --surface-2 rows and mini-cards, so it carries a
+     hairline border to stay a visible chip on every surface. */
   code {
     font-family: var(--mono);
     font-size: 0.88em;
     background: var(--surface-2);
-    padding: 0.15em 0.42em;
-    border-radius: 6px;
+    border: 1px solid var(--border);
+    padding: .12em .38em;
+    border-radius: var(--radius-sm);
   }
   pre {
     position: relative;
     margin: 14px 0;
     padding: 14px 16px;
-    padding-right: 72px;
+    padding-right: 76px;
     background: var(--code-bg);
     color: var(--code-fg);
-    border-radius: 10px;
+    border-radius: var(--radius);
     overflow-x: auto;
     font-family: var(--mono);
     font-size: 0.85rem;
     line-height: 1.5;
-    border: 1px solid rgba(148, 163, 184, 0.16);
+    border: 1px solid var(--border);
   }
   pre code {
     background: none;
+    border: 0;
     padding: 0;
     color: inherit;
     font-size: inherit;
   }
+  /* ---- Offline syntax highlighting — pre code only, inline chips stay plain.
+     Light values are GitHub-light derived, dark GitHub-dark derived; every
+     pair is >=4.5:1 on its --code-bg. No red: keywords are purple. ---- */
+  pre code .tok-com  { color: #6E7781; font-style: italic; }
+  pre code .tok-key  { color: #8250DF; }
+  pre code .tok-str  { color: #0A3069; }
+  pre code .tok-num  { color: #0550AE; }
+  pre code .tok-fn   { color: #6639BA; }
+  pre code .tok-typ  { color: #953800; }
+  pre code .tok-var  { color: #116329; }
+  pre code .tok-cmd  { color: #1a7f4b; font-weight: 600; }
+  pre code .tok-flag { color: #0550AE; }
+  pre code .tok-path { color: #953800; }
+  pre code .tok-op   { color: #57606A; }
+  [data-theme="dark"] pre code .tok-com  { color: #8B949E; }
+  [data-theme="dark"] pre code .tok-key  { color: #D2A8FF; }
+  [data-theme="dark"] pre code .tok-str  { color: #A5D6FF; }
+  [data-theme="dark"] pre code .tok-num  { color: #79C0FF; }
+  [data-theme="dark"] pre code .tok-fn   { color: #D2A8FF; }
+  [data-theme="dark"] pre code .tok-typ  { color: #FFA657; }
+  [data-theme="dark"] pre code .tok-var  { color: #7EE787; }
+  [data-theme="dark"] pre code .tok-cmd  { color: #3FBF7F; }
+  [data-theme="dark"] pre code .tok-flag { color: #79C0FF; }
+  [data-theme="dark"] pre code .tok-path { color: #FFA657; }
+  [data-theme="dark"] pre code .tok-op   { color: #8B949E; }
+  /* Copy button sits on the LIGHT code surface now: neutral by default,
+     solid red only on hover, so it never washes out. */
   .copy-btn {
     position: absolute;
     top: 10px;
     right: 10px;
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    background: rgba(255, 255, 255, 0.08);
-    color: #e2e8f0;
-    border-radius: 6px;
+    background: var(--surface-2);
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
     padding: 4px 10px;
     min-width: 32px;
     min-height: 32px;
-    font-size: 0.75rem;
+    font-size: .74rem;
+    font-weight: 600;
     font-family: var(--font);
     cursor: pointer;
   }
-  .copy-btn:hover { background: rgba(255, 255, 255, 0.18); }
+  .copy-btn:hover {
+    background: var(--sky);
+    color: #0B2B36;
+    border-color: var(--sky);
+  }
 
   .layout {
     display: grid;
@@ -134,12 +195,14 @@
   .brand-badge {
     display: inline-block;
     margin-top: 2px;
-    font-size: 0.74rem;
+    font-size: 12px;
     font-weight: 600;
-    color: var(--primary);
-    background: var(--primary-soft);
-    padding: 2px 8px;
-    border-radius: 999px;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    color: var(--badge-fg);
+    background: var(--badge-bg);
+    padding: 3px 9px;
+    border-radius: var(--radius-pill);
   }
   .theme-btn {
     border: 1px solid var(--border);
@@ -175,8 +238,8 @@
   }
   .nav-list a.active {
     background: var(--primary-soft);
-    color: var(--primary);
-    box-shadow: inset 3px 0 0 var(--primary);
+    color: var(--primary-strong);
+    box-shadow: inset 3px 0 0 var(--accent);
     text-decoration: none;
   }
   .sidebar-meta {
@@ -196,21 +259,25 @@
     background: var(--surface);
     color: var(--text);
     border: 1px solid var(--border);
-    border-left: 4px solid var(--primary);
+    border-left: 4px solid var(--accent);
     border-radius: var(--radius);
     padding: 28px 30px;
     box-shadow: var(--shadow);
   }
   .hero h1 {
     margin: 0 0 8px;
-    font-size: 2rem;
-    letter-spacing: -0.02em;
+    font-size: 40px;
+    font-weight: 700;
+    line-height: 1.15;
+    letter-spacing: -.025em;
     color: var(--text);
   }
   .hero p {
     margin: 0 0 16px;
+    font-size: 16px;
+    line-height: 26px;
     color: var(--muted);
-    max-width: 82ch;
+    max-width: 720px;
   }
   .pill-row {
     display: flex;
@@ -225,11 +292,11 @@
     background: var(--surface-2);
     border: 1px solid var(--border);
     padding: 4px 11px;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
   }
   .pill-version {
-    background: var(--primary-soft);
-    color: var(--primary);
+    background: var(--badge-bg);
+    color: var(--badge-fg);
     border-color: transparent;
   }
 
@@ -249,31 +316,33 @@
     transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
   }
   .btn:hover { text-decoration: none; }
+  /* Button fill is theme-independent: one green in both themes, white label
+     at 5.02:1 rest and 6.99:1 hover. */
   .btn-primary {
-    background: var(--primary);
-    color: #ffffff;
-    border: 1px solid var(--primary);
+    background: #1a7f4b;
+    color: #FFFFFF;
+    border: 1px solid #146640;
   }
   .btn-primary:hover {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #ffffff;
+    background: #146640;
+    border-color: #146640;
+    color: #FFFFFF;
   }
+  /* The #1a7f4b fill is only 3.07:1 against a dark card, so the lighter border
+     restores the component boundary without touching fill or label. */
+  [data-theme="dark"] .btn-primary { border-color: #3FBF7F; }
   .btn-secondary {
     background: var(--surface);
     color: var(--primary);
     border: 1px solid var(--border);
   }
   .btn-secondary:hover {
-    background: var(--surface-2);
+    background: var(--surface);
     border-color: var(--primary);
     color: var(--primary);
   }
-  [data-theme="dark"] .btn-primary,
-  [data-theme="dark"] .btn-primary:hover { color: #0d1520; }
 
-  :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-  [data-theme="dark"] :focus-visible { outline-color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
   section.card {
     background: var(--surface);
@@ -285,14 +354,17 @@
   }
   section.card h2 {
     margin: 0 0 12px;
-    font-size: 1.38rem;
-    letter-spacing: -0.01em;
+    font-size: 28px;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -.015em;
     border-bottom: 1px solid var(--border);
-    padding-bottom: 8px;
+    padding-bottom: 12px;
   }
   section.card h3 {
     margin: 18px 0 8px;
-    font-size: 1.05rem;
+    font-size: 20px;
+    font-weight: 600;
   }
   p { margin: 8px 0 12px; }
   ul, ol { margin: 8px 0 12px; padding-left: 20px; }
@@ -300,7 +372,9 @@
 
   .table-scroll { overflow-x: auto; }
   .table-scroll table { min-width: 720px; }
-  .table-scroll tbody tr:nth-child(even) { background: var(--surface-2); }
+  /* Border-separated rows, no zebra: zebra and mini-cards and code chips all
+     resolved to --surface-2, which collapsed the surface hierarchy. */
+  .table-scroll tbody td { border-bottom: 1px solid var(--border); }
   table {
     width: 100%;
     border-collapse: collapse;
@@ -315,7 +389,11 @@
   }
   th {
     background: var(--surface-2);
+    font-size: 12px;
     font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    color: var(--muted);
   }
 
   .grid-2 {
@@ -331,10 +409,11 @@
     margin: 12px 0;
   }
   .mini-card {
-    background: var(--surface-2);
+    background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: var(--radius);
     padding: 14px 16px;
+    box-shadow: var(--shadow);
   }
   .mini-card h4 {
     margin: 0 0 6px;
@@ -349,9 +428,9 @@
   }
   .callout {
     background: var(--primary-soft);
-    border-left: 4px solid var(--primary);
+    border-left: 3px solid var(--accent);
     padding: 12px 14px;
-    border-radius: 0 8px 8px 0;
+    border-radius: 0 var(--radius) var(--radius) 0;
     margin: 12px 0;
     font-size: 0.92rem;
   }
@@ -411,7 +490,7 @@
   <main class="content">
     <header class="hero">
       <h1>Spid3r Studio — Complete Developer Handbook</h1>
-      <p>Comprehensive architectural guide, coding standards, Spid3r v1.5.0 language patterns, MVC Control Panel manual, and 6-platform compilation reference for building production applications in <code>.mt</code> and <code>.mt</code>.</p>
+      <p>Comprehensive architectural guide, coding standards, Spid3r v1.5.0 language patterns, MVC Control Panel manual, and 6-platform compilation reference for building production applications in <code>.mt</code>.</p>
       <div class="pill-row">
         <span class="pill pill-version">Spid3r v1.5.0</span>
         <span class="pill">iOS (.ipa via xtool)</span>
@@ -459,7 +538,7 @@
     <section class="card" id="architecture">
       <h2>1. 5-Tier A–Z Codebase Architecture</h2>
       <p>Spid3r Studio enforces a strict <strong>5-folder root architecture</strong> so frameworks, large binary downloads, developer documentation, user application workspaces, and core engine tools never mix.</p>
-      <p style="margin: 14px 0;"><img src="diagrams/architecture-overview.svg" alt="Spid3r Studio 5-Tier Architecture and 6-Platform Pipeline" style="width:100%;height:auto;border-radius:12px;display:block;"></p>
+      <p style="margin: 14px 0;"><img src="diagrams/architecture-overview.svg" alt="Spid3r Studio 5-Tier Architecture and 6-Platform Pipeline" style="width:100%;height:auto;border-radius:16px;display:block;"></p>
 
       <div class="table-scroll">
       <table>
@@ -505,7 +584,7 @@
     <section class="card" id="control-panel">
       <h2>2. Spid3r Studio MVC Control Panel GUI (<code>core/gui/</code>)</h2>
       <p>The native desktop Control Panel is architected using strict <strong>Model–View–Controller (MVC)</strong> separation:</p>
-      <p style="margin: 14px 0;"><img src="diagrams/mvc-control-panel.svg" alt="Spid3r Studio MVC Control Panel and Self-Healing Engine Diagram" style="width:100%;height:auto;border-radius:12px;display:block;"></p>
+      <p style="margin: 14px 0;"><img src="diagrams/mvc-control-panel.svg" alt="Spid3r Studio MVC Control Panel and Self-Healing Engine Diagram" style="width:100%;height:auto;border-radius:16px;display:block;"></p>
       <ul>
         <li><strong>Models (<code>core/gui/models/StudioModel.mt</code> &amp; <code>core/gui/Toolchain.mt</code>):</strong> Encapsulate the 3-layer layout inventory, active project metadata, source file discovery, compiler diagnostics queue, notification history, vendor sync status, 6-OS toolchain probes, and xtool Apple ID auth state.</li>
         <li><strong>Controllers (<code>core/gui/controllers/StudioController.mt</code> &amp; <code>core/gui/Jobs.mt</code>):</strong> Handle multi-kind project creation (UI App / CLI Service) in any folder plus <strong>Open Project</strong> from disk with recent-project registration, external editor handoff (<code>Open in VS Code</code>, <code>Open Folder</code>), 2-pass formatting, static compilation &amp; error analysis, 1-click Auto-Recovery, background job workers with live log repainting, iOS Apple ID re-auth actions, live Web/PWA server management, project tests, and log exporting.</li>
@@ -817,7 +896,7 @@ fn main() -> int {
     <!-- 8. 6-OS BUILD & DEPLOYMENT -->
     <section class="card" id="platforms">
       <h2>8. Cross-Platform Build &amp; Deployment Pipelines (6 OS)</h2>
-      <p style="margin: 14px 0;"><img src="diagrams/runtime-protocol.svg" alt="Dual-Mode Runtime Architecture and Atomic STUDIO_FRAME Protocol" style="width:100%;height:auto;border-radius:12px;display:block;"></p>
+      <p style="margin: 14px 0;"><img src="diagrams/runtime-protocol.svg" alt="Dual-Mode Runtime Architecture and Atomic STUDIO_FRAME Protocol" style="width:100%;height:auto;border-radius:16px;display:block;"></p>
       <div class="table-scroll">
       <table>
         <thead>
@@ -932,6 +1011,65 @@ spid3r run studio.mt doctor</code></pre>
       }
       try { localStorage.setItem("studio_docs_theme", next); } catch (_e) {}
     });
+  }
+
+  /* ---- Offline syntax highlighting. One alternation regex per language,
+     single pass with a replace callback, source escaped before wrapping. ---- */
+  var GRAMMAR = {
+    bash: [
+      ["com",  "#[^\\n]*"],
+      ["str",  "\"[^\"]*\"|'[^']*'"],
+      ["cmd",  "^(?:\\$ )?(?:spid3r|studio|node|curl|cd|git)\\b"],
+      ["path", "[\\w.:/-]*\\/[\\w.:/-]+"],
+      ["flag", "\\B-{1,2}[A-Za-z][\\w-]*"],
+      ["op",   "\\|"]
+    ],
+    mt: [
+      ["com", "\\/\\/[^\\n]*"],
+      ["str", "\"[^\"]*\""],
+      ["key", "\\b(?:fn|let|var|if|else|return|import|as|from|class|interface|implements|enum|match|component|for|while|break|continue|struct|const|public|private|static|async|await|try|catch|throw|true|false|null)\\b"],
+      ["typ", "\\b(?:string|int|float|bool|map|list|any|void)\\b"],
+      ["num", "\\b\\d+(?:\\.\\d+)?\\b"],
+      ["fn",  "\\b[A-Za-z_]\\w*(?=\\()"],
+      ["op",  "-&gt;|=&gt;"]
+    ],
+    json: [
+      ["var", "\"[^\"]*\"(?=\\s*:)"],
+      ["str", "\"[^\"]*\""],
+      ["key", "\\b(?:true|false|null)\\b"],
+      ["num", "-?\\b\\d+(?:\\.\\d+)?\\b"],
+      ["op",  "[{}\\[\\],:]"]
+    ]
+  };
+
+  function highlight(code) {
+    if (!code || code.getAttribute("data-hl")) return;
+    var raw = code.textContent;
+    var lang = /^\s*[\[{]/.test(raw) ? "json"
+      : /(^|\n)\s*(fn|import|let|enum|interface)\s/.test(raw) ? "mt"
+      : /(^|\n)\s*(\$ )?(spid3r|studio|node|curl|cd|git)\s/.test(raw) ? "bash"
+      : "";
+    if (!lang) return;
+    var rules = GRAMMAR[lang];
+    var re = new RegExp(rules.map(function (r) { return "(" + r[1] + ")"; }).join("|"), "gm");
+    var src = raw.replace(/[&<>]/g, function (c) {
+      return c === "&" ? "&amp;" : c === "<" ? "&lt;" : "&gt;";
+    });
+    code.innerHTML = src.replace(re, function () {
+      var a = arguments;
+      for (var k = 1; k <= rules.length; k++) {
+        if (a[k] !== undefined) {
+          return '<span class="tok-' + rules[k - 1][0] + '">' + a[0] + "</span>";
+        }
+      }
+      return a[0];
+    });
+    code.setAttribute("data-hl", "1");
+  }
+
+  var codes = document.querySelectorAll("pre code");
+  for (var c = 0; c < codes.length; c++) {
+    highlight(codes[c]);
   }
 
   var pres = document.querySelectorAll("pre");
