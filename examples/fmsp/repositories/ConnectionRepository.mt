@@ -10,6 +10,8 @@ public interface ConnRepo {
     fn save_favorites(self, items: list);
     fn list_recents(self) -> list;
     fn save_recents(self, items: list);
+    fn load_vfs(self) -> map;
+    fn save_vfs(self, vfs: map);
 }
 
 public class StoreConnRepo implements ConnRepo {
@@ -64,5 +66,17 @@ public class StoreConnRepo implements ConnRepo {
 
     public fn save_recents(self, items: list) {
         self.store.set("recents", items);
+    }
+
+    public fn load_vfs(self) -> map {
+        let raw = self.store.get("vfs_tree", {});
+        if type_of(raw) == "map" {
+            return raw;
+        }
+        return {};
+    }
+
+    public fn save_vfs(self, vfs: map) {
+        self.store.set("vfs_tree", vfs);
     }
 }

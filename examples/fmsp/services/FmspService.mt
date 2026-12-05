@@ -15,11 +15,54 @@ public class FmspService {
     private let repo;
     private let cache;
     private let caps;
+    private let native_fs;
 
     fn new (backing_repo, cache_store) {
         self.repo = backing_repo;
         self.cache = cache_store;
         self.caps = null;
+        self.native_fs = null;
+    }
+
+    /// True on desktop where native list_dir() succeeds; false on Web/WASM (iPhone PWA).
+    public fn has_native_fs(self) -> bool {
+        if self.native_fs != null {
+            return self.native_fs == true;
+        }
+        try {
+            let r = list_dir(".");
+            self.native_fs = r.is_ok();
+        } catch (_e) {
+            self.native_fs = false;
+        }
+        return self.native_fs == true;
+    }
+
+    fn vfs_tree(self) -> map {
+        let t = self.repo.load_vfs();
+        if t.len() == 0 {
+            t = {
+                "/": {"is_dir": true, "content": ""},
+                "/Documents": {"is_dir": true, "content": ""},
+                "/Downloads": {"is_dir": true, "content": ""},
+                "/Notes": {"is_dir": true, "content": ""},
+                "/Documents/Welcome.md": {
+                    "is_dir": false,
+                    "content": "# Welcome to FMSP Documents\n\nYou are running FMSP on iPhone / Web.\nCreate folders, write notes, organize files, or connect to your desktop via Wi-Fi Transfer."
+                },
+            };
+            self.repo.save_vfs(t);
+        }
+        return t;
+    }
+
+    public fn is_local_dir(self, path: string) -> bool {
+        if self.has_native_fs() {
+            return is_dir(path);
+        }
+        let p = entry_model.normalize_path(path);
+        let t = self.vfs_tree();
+        return t.has(p) and t[p]["is_dir"] == true;
     }
 
     // ------------------------------------------------------------------
@@ -357,7 +400,30 @@ public class FmspService {
     // ------------------------------------------------------------------
 
     public fn list_local(self, dir: string) -> map {
-        let _ = self;
+        if not self.has_native_fs() {
+            let d = entry_model.normalize_path(dir);
+            let t = self.vfs_tree();
+            if not t.has(d) or t[d]["is_dir"] != true {
+                d = "/";
+            }
+            let out = [];
+            for (k, node) in t {
+                let kp = string(k);
+                if kp == d {
+                    continue;
+                }
+                if entry_model.parent_path(kp) == d {
+                    let nm = entry_model.base_name(kp);
+                    let is_d = node["is_dir"] == true;
+                    let sz = if is_d {
+                        0 } else {
+                        len(string(node["content"]))
+                    };
+                    out.push(entry_model.make_entry(nm, is_d, sz, kp, 0));
+                }
+            }
+            return errors.ok_result(entry_model.sort_entries(out));
+        }
         let ld = list_dir(dir);
         if ld.is_err() {
             return errors.err_result(
@@ -372,7 +438,16 @@ public class FmspService {
     }
 
     public fn local_mkdir(self, dir: string) -> map {
-        let _ = self;
+        if not self.has_native_fs() {
+            let p = entry_model.normalize_path(dir);
+            let t = self.vfs_tree();
+            if t.has(p) {
+                return errors.err_result(errors.make("local", "an item with that name already exists"));
+            }
+            t[p] = {"is_dir": true, "content": ""};
+            self.repo.save_vfs(t);
+            return errors.ok_result({"op": "mkdir", "path": p});
+        }
         let r = dir_create(dir);
         if r.is_err() {
             return errors.err_result(errors.make("local", "mkdir failed", r.unwrap_err()));
@@ -383,7 +458,23 @@ public class FmspService {
     }
 
     public fn local_delete(self, path: string) -> map {
-        let _ = self;
+        if not self.has_native_fs() {
+            let p = entry_model.normalize_path(path);
+            if p == "/" {
+                return errors.err_result(errors.make("local", "cannot delete root folder"));
+            }
+            let t = self.vfs_tree();
+            let next = {};
+            for (k, v) in t {
+                let ks = string(k);
+                if ks == p or ks.starts_with(p + "/") {
+                    continue;
+                }
+                next[ks] = v;
+            }
+            self.repo.save_vfs(next);
+            return errors.ok_result({"op": "delete", "path": p});
+        }
         if is_dir(path) {
             let r = self.remove_dir_recursive(path);
             if not errors.is_ok_result(r) {
@@ -437,7 +528,30 @@ public class FmspService {
 
     /// Atomic rename/move for both files and folders via native rename().
     public fn local_rename(self, old_path: string, new_path: string) -> map {
-        let _ = self;
+        if not self.has_native_fs() {
+            let op = entry_model.normalize_path(old_path);
+            let np = entry_model.normalize_path(new_path);
+            let t = self.vfs_tree();
+            if not t.has(op) {
+                return errors.err_result(errors.make("local", "item not found"));
+            }
+            if t.has(np) {
+                return errors.err_result(errors.make("local", "an item with that name already exists"));
+            }
+            let next = {};
+            for (k, v) in t {
+                let ks = string(k);
+                if ks == op {
+                    next[np] = v;
+                } elif ks.starts_with(op + "/") {
+                    next[np + ks.slice(len(op), len(ks))] = v;
+                } else {
+                    next[ks] = v;
+                }
+            }
+            self.repo.save_vfs(next);
+            return errors.ok_result({"op": "rename", "from": op, "to": np});
+        }
         if old_path == new_path {
             return errors.err_result(
                 errors.make("local", "the new name is the same as the current name")
@@ -532,6 +646,23 @@ public class FmspService {
     public fn local_paste(self, src_path: string, dest_dir: string, is_cut: bool) -> map {
         let src = entry_model.normalize_path(src_path);
         let ddir = entry_model.normalize_path(dest_dir);
+        if not self.has_native_fs() {
+            let t = self.vfs_tree();
+            if not t.has(src) {
+                return errors.err_result(errors.make("local", "source item no longer exists"));
+            }
+            let base = entry_model.base_name(src);
+            if is_cut {
+                return self.local_rename(src, entry_model.join_path(ddir, base));
+            }
+            let target = entry_model.join_path(ddir, base);
+            if t.has(target) {
+                target = entry_model.join_path(ddir, "Copy of " + base);
+            }
+            t[target] = t[src];
+            self.repo.save_vfs(t);
+            return errors.ok_result({"op": "copy", "from": src, "to": target});
+        }
         if not file_exists(src) and not is_dir(src) {
             return errors.err_result(errors.make("local", "source item no longer exists"));
         }
@@ -730,9 +861,31 @@ public class FmspService {
 
     /// Detailed metadata for the Properties dialog / Document Inspector.
     public fn file_properties(self, path: string) -> map {
-        let _ = self;
         let p = entry_model.normalize_path(path);
         let name = entry_model.base_name(p);
+        if not self.has_native_fs() {
+            let t = self.vfs_tree();
+            let is_d = t.has(p) and t[p]["is_dir"] == true;
+            let sz = if not is_d and t.has(p) {
+                len(string(t[p]["content"])) } else {
+                0
+            };
+            let kind = entry_model.kind_of(name, is_d);
+            return {
+                "name": name,
+                "path": p,
+                "is_dir": is_d,
+                "type": string(kind["type"]),
+                "glyph": string(kind["glyph"]),
+                "size": sz,
+                "size_label": if is_d {
+                    "Folder" } else {
+                    entry_model.format_size(sz)
+                },
+                "modified_label": "On device",
+                "item_count": -1,
+            };
+        }
         let is_d = is_dir(p);
         let size_v = 0;
         let mtime_v = 0;
@@ -791,9 +944,16 @@ public class FmspService {
     }
 
     /// Discover standard user folders (including OneDrive-redirected Desktop/Documents/Pictures)
-    /// & Windows drives (safely guarded for web/WASM).
+    /// & Windows drives (on Web/WASM returns Virtual Documents places).
     public fn system_places(self) -> list {
-        let _ = self;
+        if not self.has_native_fs() {
+            return [
+                {"label": "My Files", "icon": "📁", "path": "/"},
+                {"label": "Documents", "icon": "📄", "path": "/Documents"},
+                {"label": "Downloads", "icon": "⬇️", "path": "/Downloads"},
+                {"label": "Notes", "icon": "📝", "path": "/Notes"},
+            ];
+        }
         let places = [];
         let seen = {};
         let dl = entry_model.normalize_path(cfg.downloads_dir());
@@ -913,7 +1073,16 @@ public class FmspService {
     }
 
     public fn create_text_file(self, path: string) -> map {
-        let _ = self;
+        if not self.has_native_fs() {
+            let p = entry_model.normalize_path(path);
+            let t = self.vfs_tree();
+            if t.has(p) {
+                return errors.err_result(errors.make("local", "an item with that name already exists"));
+            }
+            t[p] = {"is_dir": false, "content": ""};
+            self.repo.save_vfs(t);
+            return errors.ok_result({"op": "create", "path": p});
+        }
         if file_exists(path) or is_dir(path) {
             return errors.err_result(
                 errors.make("local", "an item with that name already exists")
@@ -931,7 +1100,14 @@ public class FmspService {
     }
 
     public fn read_text(self, path: string) -> map {
-        let _ = self;
+        if not self.has_native_fs() {
+            let p = entry_model.normalize_path(path);
+            let t = self.vfs_tree();
+            if not t.has(p) or t[p]["is_dir"] == true {
+                return errors.err_result(errors.make("local", "file not found"));
+            }
+            return errors.ok_result(string(t[p]["content"]));
+        }
         let r = read_file(path);
         if r.is_err() {
             return errors.err_result(
@@ -942,7 +1118,13 @@ public class FmspService {
     }
 
     public fn write_text(self, path: string, content: string) -> map {
-        let _ = self;
+        if not self.has_native_fs() {
+            let p = entry_model.normalize_path(path);
+            let t = self.vfs_tree();
+            t[p] = {"is_dir": false, "content": content};
+            self.repo.save_vfs(t);
+            return errors.ok_result({"op": "save", "path": p});
+        }
         let r = write_file(path, content);
         if r.is_err() {
             return errors.err_result(

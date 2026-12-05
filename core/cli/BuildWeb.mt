@@ -172,7 +172,12 @@ public fn fill_host_page(
         if copy_file(icon_src, outdir + "/" + icon_name).is_ok() {
             let e_icon = fs.html_escape(icon_name);
             icon_tag = "<link rel=\"icon\" href=\"" + e_icon + "\">";
-            touch_icon_tag = "\n<link rel=\"apple-touch-icon\" href=\"" + e_icon + "\">";
+            // iOS Safari ignores SVG for apple-touch-icon; always prefer generated PNG.
+            let touch_href = if ext == "svg" {
+                "icon-192.png" } else {
+                e_icon
+            };
+            touch_icon_tag = "\n<link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"" + touch_href + "\">";
         }
     }
     let theme_map = man.app_theme_of(appdir);

@@ -561,7 +561,7 @@ button{font:inherit;border:0;background:none;color:inherit;cursor:pointer;}
 .status{margin-top:auto;padding-top:10px;border-top:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--subtle);flex-wrap:wrap;}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#1C1C1E;color:#fff;padding:10px 18px;border-radius:12px;font-size:13px;font-weight:500;box-shadow:0 10px 26px rgba(0,0,0,.22);display:none;z-index:50;}
 .toast.show{display:block;}
-@media(max-width:860px){.wrap{grid-template-columns:1fr;padding:12px;}.side{position:static;min-height:auto;}.nav-group{display:flex;gap:6px;overflow-x:auto;}.sh{display:none;}.nav-item{width:auto;flex:none;background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:6px 12px;}.nav-item.active{border-color:transparent;}.dropzone{display:none;}.thead{display:none;}.row{grid-template-columns:minmax(0,1fr) auto;}.col{display:none;}.fsub-m{display:block;}.grid{grid-template-columns:repeat(2,minmax(0,1fr));}}";
+@media(max-width:860px){body{overflow-x:hidden;}.wrap{grid-template-columns:1fr;padding:calc(10px + env(safe-area-inset-top)) 10px calc(20px + env(safe-area-inset-bottom));}.side{position:static;min-height:auto;}.nav-group{display:flex;gap:6px;overflow-x:auto;-webkit-overflow-scrolling:touch;}.sh{display:none;}.nav-item{width:auto;flex:none;background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:6px 12px;}.nav-item.active{border-color:transparent;}.dropzone{display:none;}.search{min-width:0;flex:1;}.search input{font-size:16px;}.top{flex-direction:column;align-items:stretch;}.top-r{width:100%;}.thead{display:none;}.row{grid-template-columns:minmax(0,1fr) auto;}.col{display:none;}.fsub-m{display:block;}.grid{grid-template-columns:repeat(2,minmax(0,1fr));}}";
 
     let js = r#"const TOK='"# + safe_token + r#"';
 let curDir='',entries=[],filter='all',viewMode='list',sortKey='name',sortAsc=true,query='';
@@ -671,7 +671,7 @@ async function openItem(p,isDir){
   if(/\.(png|jpe?g|jfif|gif|webp|svg|bmp|ico|avif)$/.test(lo)){
     v.innerHTML='<div class="viewer-h"><b>🖼 '+esc(name)+'</b><div class="grp"><button class="btn btn-s" onclick="dlItem(\''+esc(p)+'\')">⬇️ Download</button><button class="btn btn-s" onclick="closeViewer()">Close</button></div></div><img src="'+rawUrl+'" alt="'+esc(name)+'">';
   }else if(/\.(mp4|m4v|webm|mov|ogv|mkv|avi|3gp)$/.test(lo)){
-    v.innerHTML='<div class="viewer-h"><b>🎬 '+esc(name)+'</b><div class="grp"><button class="btn btn-s" onclick="dlItem(\''+esc(p)+'\')">⬇️ Download</button><button class="btn btn-s" onclick="closeViewer()">Close</button></div></div><video controls autoplay playsinline preload="metadata" src="'+rawUrl+'"></video>';
+    v.innerHTML='<div class="viewer-h"><b>🎬 '+esc(name)+'</b><div class="grp"><button class="btn btn-s" onclick="dlItem(\''+esc(p)+'\')">⬇️ Download</button><button class="btn btn-s" onclick="closeViewer()">Close</button></div></div><video controls autoplay playsinline webkit-playsinline preload="metadata" src="'+rawUrl+'"></video>';
   }else if(/\.(mp3|wav|ogg|oga|flac|m4a|aac|opus|wma)$/.test(lo)){
     v.innerHTML='<div class="viewer-h"><b>🎵 '+esc(name)+'</b><div class="grp"><button class="btn btn-s" onclick="dlItem(\''+esc(p)+'\')">⬇️ Download</button><button class="btn btn-s" onclick="closeViewer()">Close</button></div></div><div class="audio-card"><span class="ico media" style="width:48px;height:48px;font-size:24px">🎵</span><div style="flex:1;min-width:0"><div class="fname" style="margin-bottom:6px">'+esc(name)+'</div><audio controls autoplay preload="metadata" src="'+rawUrl+'"></audio></div></div>';
   }else if(/\.pdf$/.test(lo)){
@@ -722,7 +722,11 @@ window.addEventListener('drop',e=>{e.preventDefault();$('dz').classList.remove('
 loadDir('');"#;
 
     return "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
-        + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        + "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover'>"
+        + "<meta name='apple-mobile-web-app-capable' content='yes'>"
+        + "<meta name='apple-mobile-web-app-status-bar-style' content='default'>"
+        + "<meta name='apple-mobile-web-app-title' content='FMSP Share'>"
+        + "<meta name='theme-color' content='#007AFF'>"
         + "<title>FMSP Share — Web File Manager</title>"
         + "<style>" + css + "</style></head><body>"
         + "<div class='wrap'>"

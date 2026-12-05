@@ -80,6 +80,9 @@ public fn on_ready() {
 }
 
 fn default_start_dir() -> string {
+    if active_svc != null and not active_svc.has_native_fs() {
+        return "/";
+    }
     try {
         let home_opt = env("USERPROFILE");
         let home = "";
@@ -842,11 +845,11 @@ public fn on_local_open(ev) {
 
 fn open_local_path(raw_path: string) {
     let path = entry_model.normalize_path(raw_path);
-    if is_dir(path) {
-        switch_local(path);
+    if active_svc == null {
         return;
     }
-    if active_svc == null {
+    if active_svc.is_local_dir(path) {
+        switch_local(path);
         return;
     }
     active_svc.record_recent(path);
