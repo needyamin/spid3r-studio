@@ -379,14 +379,14 @@ public fn LocalView() -> map {
         "cls": "fmsp-toolbar", "gap": 8
     }));
 
-    // 3b. Multi-Select Bulk Action Bar (Move, Copy, Save to Photos/Files, Delete)
+    // 3b. Multi-Select Bulk Action Bar (Move, Copy, Photos Gallery, iPhone Files, Share, Delete)
     if select_mode {
         let sel_n = selected_paths.len();
         let sel_btns = [
             ui.node("text", {
                 "text": string(sel_n) + " selected", "cls": "fmsp-sel-count"
             }, []),
-            ui.button("Select All", "sel_all", "secondary", {
+            ui.button("All", "sel_all", "secondary", {
                 "cls": "fmsp-pill"
             }),
         ];
@@ -400,10 +400,16 @@ public fn LocalView() -> map {
             sel_btns.push(ui.button("📋 Copy", "sel_copy_start", "secondary", {
                 "cls": "fmsp-pill"
             }));
-            sel_btns.push(ui.button("📤 Photos / Files", "sel_export", "primary", {
+            sel_btns.push(ui.button("🖼 Photos", "sel_photos_open", "primary", {
                 "cls": "fmsp-pill fmsp-pill-active"
             }));
-            sel_btns.push(ui.button("🗑 Delete (" + string(sel_n) + ")", "sel_delete_ask", "danger", {
+            sel_btns.push(ui.button("📁 Files", "sel_files_open", "secondary", {
+                "cls": "fmsp-pill"
+            }));
+            sel_btns.push(ui.button("📤 Share", "sel_export", "secondary", {
+                "cls": "fmsp-pill"
+            }));
+            sel_btns.push(ui.button("🗑 (" + string(sel_n) + ")", "sel_delete_ask", "danger", {
                 "cls": "fmsp-pill fmsp-pill-danger"
             }));
         }
@@ -485,7 +491,12 @@ public fn LocalView() -> map {
                     let turl = thumb_for(e);
                     let ep = entry_model.normalize_path(string(e["path"]));
                     let is_sel = selected_set.has(ep);
-                    tiles.push(row_comp.WinGridTile(e, build_entry_actions(e, has_remote, true), "local_open", turl, select_mode, is_sel));
+                    let tile_acts = if select_mode {
+                        []
+                    } else {
+                        build_entry_actions(e, has_remote, true)
+                    };
+                    tiles.push(row_comp.WinGridTile(e, tile_acts, "local_open", turl, select_mode, is_sel));
                 }
                 right_kids.push(ui.node("column", {
                     "cls": "fmsp-win-grid"
@@ -527,7 +538,12 @@ public fn LocalView() -> map {
                     let turl = thumb_for(e);
                     let ep = entry_model.normalize_path(string(e["path"]));
                     let is_sel = selected_set.has(ep);
-                    rows.push(row_comp.WinDetailsRow(e, build_entry_actions(e, has_remote, false), "local_open", turl, select_mode, is_sel));
+                    let row_acts = if select_mode {
+                        []
+                    } else {
+                        build_entry_actions(e, has_remote, false)
+                    };
+                    rows.push(row_comp.WinDetailsRow(e, row_acts, "local_open", turl, select_mode, is_sel));
                 }
                 right_kids.push(ui.column(rows, {
                     "cls": "fmsp-win-list", "gap": 0
@@ -586,6 +602,133 @@ public fn LocalView() -> map {
                 "arg": "file"
             }), ui.button("Cancel", "quick_close", "ghost")], {
                 "onDismiss": "quick_close"
+            })
+        );
+    }
+
+    if state.get_or("photos_sheet_open", false) == true {
+        let ep_list = state.get_list("export_paths");
+        let ep_n = ep_list.len();
+        page_kids.push(
+            ui.sheet([
+                ui.text("Save or Move to Photos Gallery", "title"),
+                ui.text(string(ep_n) + " item(s) selected. Photos & videos save directly into iPhone Photos.", "muted"),
+                ui.button("🖼 Move to Photos Gallery", "sel_photos_exec", "primary", {
+                    "arg": "move"
+                }),
+                ui.button("🖼 Save Copy to Photos Gallery", "sel_photos_exec", "secondary", {
+                    "arg": "copy"
+                }),
+                ui.button("Cancel", "sel_photos_close", "ghost"),
+            ], {
+                "onDismiss": "sel_photos_close"
+            })
+        );
+    }
+
+    if state.get_or("files_sheet_open", false) == true {
+        let fp_list = state.get_list("export_paths");
+        let fp_n = fp_list.len();
+        page_kids.push(
+            ui.sheet([
+                ui.text("Save or Move to iPhone Files", "title"),
+                ui.text("Pick any folder in Apple Files (On My iPhone / iCloud Drive) for " + string(fp_n) + " item(s).", "muted"),
+                ui.button("📁 Move to iPhone Files", "sel_files_exec", "primary", {
+                    "arg": "move"
+                }),
+                ui.button("📁 Save Copy to iPhone Files", "sel_files_exec", "secondary", {
+                    "arg": "copy"
+                }),
+                ui.button("Cancel", "sel_files_close", "ghost"),
+            ], {
+                "onDismiss": "sel_files_close"
+            })
+        );
+    }
+
+    if state.get_or("move_picker_open", false) == true {
+        let p_path = string(state.get_or("picker_path", "FMSP"));
+        let p_dirs = state.get_list("picker_dirs");
+        let p_loading = state.get_or("picker_loading", false) == true;
+        let is_cut_mode = string(state.get_or("clip_mode", "cut")) == "cut";
+        let clip_list = state.get_list("clip_paths");
+        let move_cnt = if clip_list.len() > 0 {
+            clip_list.len() } else {
+            1
+        };
+        let p_title = if is_cut_mode {
+            "Move " + string(move_cnt) + " item(s)"
+        } else {
+            "Copy " + string(move_cnt) + " item(s)"
+        };
+        let p_btn = if is_cut_mode {
+            "Move Here" } else {
+            "Copy Here"
+        };
+        let picker_rows = [];
+        if places.len() > 0 {
+            let pl_btns = [];
+            for pl in places {
+                pl_btns.push(ui.button(string(pl["icon"]) + " " + string(pl["label"]), "picker_goto", "secondary", {
+                    "arg": string(pl["path"]), "cls": "fmsp-pill"
+                }));
+            }
+            picker_rows.push(ui.row(pl_btns, {
+                "cls": "fmsp-picker-places", "gap": 6
+            }));
+        }
+        if p_loading {
+            picker_rows.push(ui.spinner(20, "Loading folders…"));
+        } elif p_dirs.len() == 0 {
+            picker_rows.push(ui.text("No subfolders here — tap " + p_btn + " or create a new folder below.", "muted"));
+        } else {
+            for d in p_dirs {
+                let dname = string(d["name"]);
+                let dpath = string(d["path"]);
+                picker_rows.push(ui.button("📁 " + dname, "picker_goto", "ghost", {
+                    "arg": dpath, "cls": "fmsp-picker-folder"
+                }));
+            }
+        }
+        page_kids.push(
+            ui.sheet([
+                ui.row([
+                    ui.column([
+                        ui.text(p_title, "title"),
+                        ui.text("Destination: " + p_path, "mono"),
+                    ], {
+                        "gap": 2
+                    }),
+                    ui.flex_spacer(),
+                    ui.iconbutton("⬆", "picker_up", "surface", {
+                        "aria_label": "Parent folder"
+                    }),
+                ], {
+                    "gap": 8
+                }),
+                ui.column(picker_rows, {
+                    "cls": "fmsp-picker-list", "gap": 4
+                }),
+                ui.form([
+                    ui.row([
+                        ui.input("New folder name", "picker_mkdir_field", string(state.get_or("picker_mkdir_name", "")), "text", {
+                            "id": "picker-mkdir-input", "flex": 1
+                        }),
+                        ui.button("+ Folder", "picker_mkdir_exec", "secondary", {
+                            "cls": "fmsp-pill"
+                        }),
+                    ], {
+                        "gap": 6
+                    }),
+                ], "picker_mkdir_exec"),
+                ui.row([
+                    ui.button(p_btn, "picker_exec", "primary"),
+                    ui.button("Cancel", "picker_close", "ghost"),
+                ], {
+                    "gap": 8
+                }),
+            ], {
+                "onDismiss": "picker_close"
             })
         );
     }
@@ -744,14 +887,21 @@ fn build_viewer_panel() -> any {
     if vprops.len() > 0 {
         meta = string(vprops["type"]) + " · " + string(vprops["size_label"]) + " · " + string(vprops["modified_label"]);
     }
-    let head_btns = [
-        ui.button("Open Externally", "local_open_system", "secondary", {
-            "arg": vpath, "cls": "fmsp-pill"
-        }),
-        ui.button("Done", "viewer_close", "ghost", {
-            "cls": "fmsp-pill"
-        }),
-    ];
+    let head_btns = [];
+    if vkind == "image" {
+        head_btns.push(ui.button("🖼 Photos", "sel_photos_single", "primary", {
+            "arg": vpath, "cls": "fmsp-pill fmsp-pill-active"
+        }));
+    }
+    head_btns.push(ui.button("📂 Move", "sel_move_single", "secondary", {
+        "arg": vpath, "cls": "fmsp-pill"
+    }));
+    head_btns.push(ui.button("Open Externally", "local_open_system", "secondary", {
+        "arg": vpath, "cls": "fmsp-pill"
+    }));
+    head_btns.push(ui.button("Done", "viewer_close", "ghost", {
+        "cls": "fmsp-pill"
+    }));
     let kids = [
         ui.row([
             ui.column([

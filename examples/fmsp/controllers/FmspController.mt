@@ -190,11 +190,15 @@ fn refresh_remote() {
 fn ios_native_call(action: string, payload_json: string, callback_sid: string) {
     let js = "(function(){"
         + "var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.studioNative;"
-        + "if(!h||typeof h.postMessage!=='function'){return;}"
+        + "var a=window.StudioAndroid;"
+        + "var hasIos=!!(h&&typeof h.postMessage==='function');"
+        + "var hasAnd=!!(a&&typeof a.invokeNative==='function');"
+        + "if(!hasIos&&!hasAnd){return;}"
         + "var id='fmsp_io_'+Date.now()+'_'+Math.floor(Math.random()*99999);"
         + "if(!window.__fmspNatMap){window.__fmspNatMap={};var orig=window.__studioNativeCallback;window.__studioNativeCallback=function(rid,res){var fn=window.__fmspNatMap[rid];if(fn){delete window.__fmspNatMap[rid];fn(res);return;}if(typeof orig==='function'){orig(rid,res);}};}"
         + "window.__fmspNatMap[id]=function(res){if(window.ipc&&window.ipc.postMessage){window.ipc.postMessage(JSON.stringify({event:'ui',payload:{sid:" + json_write(callback_sid) + ",kind:'click',arg:JSON.stringify(res||{})}}));}};"
-        + "h.postMessage({id:id,action:" + json_write(action) + ",payload:" + payload_json + "});"
+        + "if(hasIos){h.postMessage({id:id,action:" + json_write(action) + ",payload:" + payload_json + "});}"
+        + "else{a.invokeNative(id," + json_write(action) + ",JSON.stringify(" + payload_json + "));}"
         + "})();";
     br.eval(js);
 }
@@ -224,6 +228,14 @@ public fn on_ios_fs_listed(ev) {
         return;
     }
     state.set("ios_fs_active", true);
+    if info.has("platform") and string(info["platform"]) != "" {
+        state.set("native_platform", string(info["platform"]));
+    }
+    let root_lbl = if info.has("root_label") and string(info["root_label"]) != "" {
+        string(info["root_label"])
+    } else {
+        "On My iPhone (FMSP)"
+    };
     let cur_path = if info.has("path") {
         string(info["path"])
     } else {
@@ -231,7 +243,7 @@ public fn on_ios_fs_listed(ev) {
     };
     state.set("local_path", cur_path);
     state.set("places", [{
-        "icon": "📱", "label": "On My iPhone (FMSP)", "path": "FMSP"
+        "icon": "📱", "label": root_lbl, "path": "FMSP"
     }]);
     let raw_entries = if info.has("entries") and type_of(info["entries"]) == "list" {
         info["entries"]
@@ -333,7 +345,15 @@ public fn on_ios_fs_opened(ev) {
 public fn on_ios_fs_op_done(ev) {
     let info = parse_ios_arg(ev);
     if info != null and info.has("ok") and info["ok"] == true {
-        toast("Done", "success");
+        if info.has("cancelled") and info["cancelled"] == true {
+            return;
+        }
+        let msg = if info.has("message") and string(info["message"]) != "" {
+            string(info["message"])
+        } else {
+            "Done"
+        };
+        toast(msg, "success");
     } else {
         let err = if info != null and info.has("error") {
             string(info["error"])
@@ -343,6 +363,38 @@ public fn on_ios_fs_op_done(ev) {
         toast(err, "danger");
     }
     refresh_local();
+}
+
+public fn on_ios_fs_picker_listed(ev) {
+    let info = parse_ios_arg(ev);
+    if info == null or not info.has("ok") or info["ok"] != true {
+        return;
+    }
+    let cur_path = if info.has("path") {
+        string(info["path"])
+    } else {
+        "FMSP"
+    };
+    state.set("picker_path", cur_path);
+    let raw_entries = if info.has("entries") and type_of(info["entries"]) == "list" {
+        info["entries"]
+    } else {
+        []
+    };
+    let dirs = [];
+    for raw in raw_entries {
+        if type_of(raw) == "map" and raw.has("is_dir") and raw["is_dir"] == true and raw.has("name") {
+            let nm = string(raw["name"]);
+            let fp = if raw.has("path") {
+                string(raw["path"])
+            } else {
+                entry_model.join_path(cur_path, nm)
+            };
+            dirs.push(entry_model.make_entry(nm, true, 0, fp, 0));
+        }
+    }
+    state.set("picker_dirs", entry_model.sort_entries_by(dirs, "name", true));
+    state.set("picker_loading", false);
 }
 
 fn refresh_local() {
@@ -769,17 +821,8 @@ public fn on_share_start(_ev) {
     let nonce = br.session_nonce();
     let share_port = SHARE_PORT;
     if active_svc != null and not active_svc.has_native_fs() {
-        let js = "(function(){"
-            + "var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.studioNative;"
-            + "function emit(res){if(window.ipc&&window.ipc.postMessage){window.ipc.postMessage(JSON.stringify({event:'ui',payload:{sid:'share_native_started',kind:'click',arg:JSON.stringify(res||{})}}));}}"
-            + "if(!h||typeof h.postMessage!=='function'){emit({ok:false,error:'Wi-Fi Transfer requires the native iOS or Desktop app.'});return;}"
-            + "var id='fmsp_lan_'+Date.now();"
-            + "var prev=window.__studioNativeCallback;"
-            + "window.__studioNativeCallback=function(rid,res){if(rid===id){window.__studioNativeCallback=prev;emit(res);return;}if(typeof prev==='function'){prev(rid,res);}};"
-            + "h.postMessage({id:id,action:'lan_share_start',payload:{port:" + string(share_port) + ",token:" + json_write(nonce) + "}});"
-            + "})();";
         toast("Starting Wi-Fi Transfer…", "info");
-        br.eval(js);
+        ios_native_call("lan_share_start", json_write({"port": share_port, "token": nonce}), "share_native_started");
         return;
     }
     let dir = entry_model.normalize_path(string(state.get_or("local_path", cfg.downloads_dir())));
@@ -1139,7 +1182,8 @@ fn open_local_path(raw_path: string) {
         }
         let nm = entry_model.base_name(path);
         let vk = entry_model.viewer_kind(nm);
-        if vk == "video" or vk == "audio" or vk == "pdf" or vk == "binary" {
+        let plat = string(state.get_or("native_platform", "ios"));
+        if vk == "video" or vk == "audio" or vk == "pdf" or vk == "zip" or vk == "binary" or (plat == "android" and vk != "text") {
             ios_native_call("ios_open_file", json_write({"path": path}), "ios_fs_op_done");
             return;
         }
@@ -1170,57 +1214,12 @@ fn open_local_path(raw_path: string) {
         }
         return;
     }
-    if vkind == "image" {
-        state.set("viewer_path", path);
-        state.set("viewer_kind", "image");
-        let res = active_svc.read_image_data_url(path);
-        if errors.is_ok_result(res) {
-            state.set("viewer_image_src", res["value"]);
-        } else {
-            let murl = build_media_url(path);
-            if murl != "" {
-                state.set("viewer_image_src", murl);
-            } else {
-                state.set("viewer_error", res["error"].message);
-            }
-        }
-        return;
+    let res = active_svc.open_with_system(path);
+    if errors.is_ok_result(res) {
+        toast("Opened " + name + " in default app", "success");
+    } else {
+        toast(res["error"].message, "danger");
     }
-    if vkind == "video" or vkind == "audio" {
-        let res = active_svc.open_with_system(path);
-        if errors.is_ok_result(res) {
-            toast("Opened " + name + " in default app", "success");
-        } else {
-            toast(res["error"].message, "danger");
-        }
-        return;
-    }
-    if vkind == "pdf" {
-        state.set("viewer_path", path);
-        state.set("viewer_kind", "pdf");
-        let murl = build_media_url(path);
-        let b64 = "";
-        let br_res = active_svc.read_file_base64(path, 20971520);
-        if errors.is_ok_result(br_res) {
-            b64 = string(br_res["value"]);
-        }
-        state.set("viewer_media_url", murl);
-        mount_media_js("pdf", murl, b64, "application/pdf");
-        return;
-    }
-    if vkind == "zip" {
-        state.set("viewer_path", path);
-        state.set("viewer_kind", "zip");
-        let res = active_svc.list_zip(path);
-        if errors.is_ok_result(res) {
-            state.set("viewer_zip_entries", res["value"]);
-        } else {
-            state.set("viewer_error", res["error"].message);
-        }
-        return;
-    }
-    state.set("viewer_path", path);
-    state.set("viewer_kind", "document");
 }
 
 public fn on_local_back(_ev) {
@@ -1404,7 +1403,7 @@ public fn on_sel_move_start(_ev) {
     state.set("clip_path", string(sel[0]));
     state.drop("select_mode");
     state.drop("selected_paths");
-    toast("Navigate to destination folder and tap Move Here (" + string(sel.len()) + ")", "info");
+    open_move_picker();
 }
 
 public fn on_sel_copy_start(_ev) {
@@ -1418,7 +1417,235 @@ public fn on_sel_copy_start(_ev) {
     state.set("clip_path", string(sel[0]));
     state.drop("select_mode");
     state.drop("selected_paths");
-    toast("Navigate to destination folder and tap Paste Here (" + string(sel.len()) + ")", "info");
+    open_move_picker();
+}
+
+fn open_move_picker() {
+    let cur = entry_model.normalize_path(string(state.get_or("local_path", cfg.downloads_dir())));
+    state.set("move_picker_open", true);
+    state.set("picker_mkdir_name", "");
+    load_picker_dirs(cur);
+}
+
+fn load_picker_dirs(raw_dir: string) {
+    let dir = entry_model.normalize_path(raw_dir);
+    state.set("picker_path", dir);
+    if active_svc != null and not active_svc.has_native_fs() and state.get_or("ios_fs_active", false) == true {
+        state.set("picker_loading", true);
+        ios_native_call("ios_fs_list", json_write({"path": dir}), "ios_fs_picker_listed");
+        return;
+    }
+    state.set("picker_loading", false);
+    if active_svc == null {
+        state.set("picker_dirs", []);
+        return;
+    }
+    let res = active_svc.list_local(dir);
+    if errors.is_ok_result(res) {
+        let dirs = [];
+        for e in res["value"] {
+            if e["is_dir"] == true {
+                dirs.push(e);
+            }
+        }
+        state.set("picker_dirs", entry_model.sort_entries_by(dirs, "name", true));
+    } else {
+        state.set("picker_dirs", []);
+    }
+}
+
+public fn on_picker_goto(ev) {
+    let target = arg_of(ev);
+    if target != "" {
+        load_picker_dirs(target);
+    }
+}
+
+public fn on_picker_up(_ev) {
+    let cur = entry_model.normalize_path(string(state.get_or("picker_path", "FMSP")));
+    if cur == "FMSP" or cur == "/" {
+        return;
+    }
+    let parent = entry_model.parent_path(cur);
+    if parent == "/" and state.get_or("ios_fs_active", false) == true {
+        parent = "FMSP";
+    }
+    load_picker_dirs(parent);
+}
+
+public fn on_picker_mkdir_field(ev) {
+    state.set("picker_mkdir_name", value_of(ev));
+}
+
+public fn on_picker_mkdir_exec(_ev) {
+    let name = string(state.get_or("picker_mkdir_name", "")).trim();
+    if name == "" or not entry_model.valid_child_name(name) {
+        toast("Enter a valid folder name", "danger");
+        return;
+    }
+    let cur = string(state.get_or("picker_path", "FMSP"));
+    let target_path = entry_model.join_path(cur, name);
+    state.set("picker_mkdir_name", "");
+    if active_svc != null and not active_svc.has_native_fs() and state.get_or("ios_fs_active", false) == true {
+        ios_native_call("ios_fs_mkdir", json_write({"path": target_path}), "ios_fs_op_done");
+        load_picker_dirs(target_path);
+        return;
+    }
+    if active_svc != null {
+        let r = active_svc.local_mkdir(target_path);
+        if errors.is_ok_result(r) {
+            toast("Created folder " + name, "success");
+            load_picker_dirs(target_path);
+            refresh_local();
+        } else {
+            toast(r["error"].message, "danger");
+        }
+    }
+}
+
+public fn on_picker_close(_ev) {
+    state.drop("move_picker_open");
+    state.drop("picker_dirs");
+    state.drop("picker_mkdir_name");
+    state.drop("picker_loading");
+}
+
+public fn on_picker_exec(_ev) {
+    let dest = entry_model.normalize_path(string(state.get_or("picker_path", cfg.downloads_dir())));
+    let srcs = state.get_list("clip_paths");
+    let single = string(state.get_or("clip_path", ""));
+    if srcs.len() == 0 and single != "" {
+        srcs = [single];
+    }
+    let mode = string(state.get_or("clip_mode", "cut"));
+    if srcs.len() == 0 or active_svc == null {
+        on_picker_close(null);
+        return;
+    }
+    let is_cut = mode == "cut";
+    on_picker_close(null);
+    execute_transfer_to(srcs, dest, is_cut);
+}
+
+public fn on_sel_photos_open(_ev) {
+    let sel = state.get_list("selected_paths");
+    if sel.len() == 0 {
+        toast("Select photos or videos first", "info");
+        return;
+    }
+    if active_svc != null and not active_svc.has_native_fs() and state.get_or("ios_fs_active", false) == true {
+        state.set("export_paths", sel);
+        state.set("photos_sheet_open", true);
+        return;
+    }
+    if active_svc != null {
+        let res = active_svc.open_with_system(string(sel[0]));
+        if errors.is_ok_result(res) {
+            toast("Opened in default viewer", "success");
+        } else {
+            toast(res["error"].message, "danger");
+        }
+    }
+}
+
+public fn on_sel_photos_single(ev) {
+    let path = arg_of(ev);
+    if path == "" {
+        path = string(state.get_or("viewer_path", ""));
+    }
+    if path == "" {
+        return;
+    }
+    if active_svc != null and not active_svc.has_native_fs() and state.get_or("ios_fs_active", false) == true {
+        state.set("export_paths", [path]);
+        state.set("photos_sheet_open", true);
+        return;
+    }
+    on_local_open_system({"arg": path});
+}
+
+public fn on_sel_move_single(ev) {
+    let path = arg_of(ev);
+    if path == "" {
+        path = string(state.get_or("viewer_path", ""));
+    }
+    if path == "" {
+        return;
+    }
+    state.set("clip_mode", "cut");
+    state.set("clip_paths", [path]);
+    state.set("clip_path", path);
+    clear_viewer_state();
+    open_move_picker();
+}
+
+public fn on_sel_photos_close(_ev) {
+    state.drop("photos_sheet_open");
+    state.drop("export_paths");
+}
+
+public fn on_sel_photos_exec(ev) {
+    let mode = arg_of(ev);
+    let paths = state.get_list("export_paths");
+    if paths.len() == 0 {
+        paths = state.get_list("selected_paths");
+    }
+    state.drop("photos_sheet_open");
+    state.drop("export_paths");
+    if paths.len() == 0 {
+        return;
+    }
+    let is_move = mode == "move";
+    state.drop("select_mode");
+    state.drop("selected_paths");
+    if is_move {
+        clear_viewer_state();
+    }
+    ios_native_call("ios_save_to_photos", json_write({"paths": paths, "move": is_move}), "ios_fs_op_done");
+}
+
+public fn on_sel_files_open(_ev) {
+    let sel = state.get_list("selected_paths");
+    if sel.len() == 0 {
+        toast("Select at least one file first", "info");
+        return;
+    }
+    if active_svc != null and not active_svc.has_native_fs() and state.get_or("ios_fs_active", false) == true {
+        state.set("export_paths", sel);
+        state.set("files_sheet_open", true);
+        return;
+    }
+    if active_svc != null {
+        let dir = string(state.get_or("local_path", cfg.downloads_dir()));
+        let res = active_svc.open_with_system(dir);
+        if errors.is_ok_result(res) {
+            toast("Opened folder in system file manager", "success");
+        } else {
+            toast(res["error"].message, "danger");
+        }
+    }
+}
+
+public fn on_sel_files_close(_ev) {
+    state.drop("files_sheet_open");
+    state.drop("export_paths");
+}
+
+public fn on_sel_files_exec(ev) {
+    let mode = arg_of(ev);
+    let paths = state.get_list("export_paths");
+    if paths.len() == 0 {
+        paths = state.get_list("selected_paths");
+    }
+    state.drop("files_sheet_open");
+    state.drop("export_paths");
+    if paths.len() == 0 {
+        return;
+    }
+    let is_move = mode == "move";
+    state.drop("select_mode");
+    state.drop("selected_paths");
+    ios_native_call("ios_save_to_files", json_write({"paths": paths, "move": is_move}), "ios_fs_op_done");
 }
 
 public fn on_sel_export(_ev) {
@@ -1479,18 +1706,10 @@ public fn on_sel_delete_confirm(_ev) {
     refresh_local();
 }
 
-public fn on_local_paste(_ev) {
-    let srcs = state.get_list("clip_paths");
-    let single = string(state.get_or("clip_path", ""));
-    if srcs.len() == 0 and single != "" {
-        srcs = [single];
-    }
-    let mode = string(state.get_or("clip_mode", ""));
-    if srcs.len() == 0 or active_svc == null {
+fn execute_transfer_to(srcs: list, dest: string, is_cut: bool) {
+    if active_svc == null or srcs.len() == 0 {
         return;
     }
-    let dest = string(state.get_or("local_path", cfg.downloads_dir()));
-    let is_cut = mode == "cut";
     if not active_svc.has_native_fs() and state.get_or("ios_fs_active", false) == true {
         let action = if is_cut {
             "ios_fs_move_many" } else {
@@ -1519,14 +1738,28 @@ public fn on_local_paste(_ev) {
             state.drop("clip_mode");
             state.drop("clip_path");
             state.drop("clip_paths");
-            toast("Moved " + string(ok_n) + " item(s)", "success");
+            toast("Moved " + string(ok_n) + " item(s) to " + entry_model.base_name(dest), "success");
         } else {
-            toast("Pasted " + string(ok_n) + " item(s)", "success");
+            toast("Copied " + string(ok_n) + " item(s) to " + entry_model.base_name(dest), "success");
         }
         refresh_local();
     } else if last_err != "" {
         toast(last_err, "danger");
     }
+}
+
+public fn on_local_paste(_ev) {
+    let srcs = state.get_list("clip_paths");
+    let single = string(state.get_or("clip_path", ""));
+    if srcs.len() == 0 and single != "" {
+        srcs = [single];
+    }
+    let mode = string(state.get_or("clip_mode", ""));
+    if srcs.len() == 0 or active_svc == null {
+        return;
+    }
+    let dest = string(state.get_or("local_path", cfg.downloads_dir()));
+    execute_transfer_to(srcs, dest, mode == "cut");
 }
 
 public fn on_local_duplicate(ev) {
@@ -1582,16 +1815,17 @@ public fn on_local_open_system(ev) {
     if path == "" {
         return;
     }
-    let norm = entry_model.normalize_path(path);
-    let url = if norm.starts_with("/") {
-        "file://" + norm } else {
-        "file:///" + norm
-    };
-    try {
-        br.open_url(url);
-        toast("Opened with system app", "info");
-    } catch (_e) {
-        toast("System open is only available on desktop", "danger");
+    if active_svc != null and not active_svc.has_native_fs() and state.get_or("ios_fs_active", false) == true {
+        ios_native_call("ios_open_file", json_write({"path": path}), "ios_fs_op_done");
+        return;
+    }
+    if active_svc != null {
+        let res = active_svc.open_with_system(path);
+        if errors.is_ok_result(res) {
+            toast("Opened " + entry_model.base_name(path) + " in default app", "success");
+        } else {
+            toast(res["error"].message, "danger");
+        }
     }
 }
 

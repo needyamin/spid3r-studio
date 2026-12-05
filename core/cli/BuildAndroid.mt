@@ -121,6 +121,7 @@ public fn build(
         "APP_NAME_XML": fs.html_escape(name),
         "BUNDLE_ID": bundle_id,
         "BUNDLE_ID_KOTLIN": fs.kotlin_str_escape(bundle_id),
+        "BUNDLE_ID_XML": fs.html_escape(bundle_id),
         "PACKAGE_NAME": pkg_name,
         "APP_VERSION": app_ver,
         "APP_VERSION_KOTLIN": fs.kotlin_str_escape(app_ver),
@@ -141,6 +142,7 @@ public fn build(
     let t_proguard = fs.render_template("targets/android/proguard-rules.pro.tmpl", vars);
     let t_manifest = fs.render_template("targets/android/AndroidManifest.xml.tmpl", vars);
     let t_netsec = fs.render_template("targets/android/network_security_config.xml.tmpl", vars);
+    let t_file_paths = fs.render_template("targets/android/file_paths.xml.tmpl", vars);
     let t_activity = fs.render_template("targets/android/MainActivity.kt.tmpl", vars);
     let t_activity_test = fs.render_template("targets/android/MainActivityTest.kt.tmpl", vars);
     let t_wrap_props = fs.render_template("targets/android/gradle-wrapper.properties.tmpl", vars);
@@ -151,7 +153,7 @@ public fn build(
     .replace("\r\n", "\n")
     .replace("\n", "\r\n");
     let t_readme = fs.render_template("targets/android/README.md.tmpl", vars);
-    if t_settings == "" or t_root_gradle == "" or t_props == "" or t_app_gradle == "" or t_proguard == "" or t_manifest == "" or t_netsec == "" or t_activity == "" or t_activity_test == "" or t_wrap_props == "" or t_gradlew == "" or t_gradlew_bat == "" or t_readme == "" {
+    if t_settings == "" or t_root_gradle == "" or t_props == "" or t_app_gradle == "" or t_proguard == "" or t_manifest == "" or t_netsec == "" or t_file_paths == "" or t_activity == "" or t_activity_test == "" or t_wrap_props == "" or t_gradlew == "" or t_gradlew_bat == "" or t_readme == "" {
         return 1;
     }
 
@@ -190,6 +192,9 @@ public fn build(
         return 1;
     }
     if not fs.write_checked(xml_dir + "/network_security_config.xml", t_netsec) {
+        return 1;
+    }
+    if not fs.write_checked(xml_dir + "/file_paths.xml", t_file_paths) {
         return 1;
     }
     if not fs.write_checked(java_dir + "/MainActivity.kt", t_activity) {

@@ -388,6 +388,14 @@ fn main() -> int {
     svc.record_recent("C:/Docs/b.txt");
     check(svc.recent_files().len() == 2 and string(svc.recent_files()[0]) == "C:/Docs/b.txt", "record_recent orders most-recent first");
 
+    let missing_open = svc.open_with_system(sandbox + "/does_not_exist.mp4");
+    check(not errors.is_ok_result(missing_open), "open_with_system rejects missing files cleanly");
+    let win_spec = svc.system_open_spec("C:/Users/demo/my song & clip.mp3");
+    check(
+        string(win_spec["cmd"]) == "powershell" and win_spec["opts"]["detached"] == true and win_spec["opts"]["hidden"] == true and string(win_spec["opts"]["env"]["FMSP_TARGET"]) == "C:\\Users\\demo\\my song & clip.mp3",
+        "system_open_spec builds detached non-escaping Windows launcher"
+    );
+
     // 8. End-to-end app headless WASM boot & UI dispatch smoke
     storage.reset();
     state.reset();

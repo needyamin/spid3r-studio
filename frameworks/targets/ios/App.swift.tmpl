@@ -3,6 +3,7 @@
 import Foundation
 import LocalAuthentication
 import Network
+import Photos
 import Security
 import SwiftUI
 import UIKit
@@ -52,7 +53,7 @@ private struct StudioWebView: UIViewRepresentable {
 }
 
 @MainActor
-private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UIDocumentInteractionControllerDelegate {
+private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UIDocumentInteractionControllerDelegate, UIDocumentPickerDelegate {
     static let shared = StudioNativeBridge()
 
     private weak var webView: WKWebView?
@@ -61,6 +62,9 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
     private let serviceId: String = Bundle.main.bundleIdentifier ?? "appstudio.default"
     private var lanServer: StudioLanServer?
     private var docController: UIDocumentInteractionController?
+    private var pickerReqId: String = ""
+    private var pickerCount: Int = 0
+    private var pickerWasMove: Bool = false
 
     func attach(webView: WKWebView) {
         self.webView = webView
@@ -280,6 +284,14 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
         case "ios_export_files":
             let paths = (payload["paths"] as? [String]) ?? []
             sendCallback(id: reqId, payload: iosExportFiles(paths: paths))
+        case "ios_save_to_photos":
+            let paths = (payload["paths"] as? [String]) ?? []
+            let move = (payload["move"] as? Bool) ?? false
+            iosSaveToPhotos(reqId: reqId, paths: paths, move: move)
+        case "ios_save_to_files":
+            let paths = (payload["paths"] as? [String]) ?? []
+            let move = (payload["move"] as? Bool) ?? false
+            iosSaveToFiles(reqId: reqId, paths: paths, move: move)
         default:
             sendCallback(id: reqId, payload: ["ok": false, "error": "unknown native action"])
         }
@@ -635,8 +647,7 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
               FileManager.default.fileExists(atPath: resolved.target.path) else {
             return ["ok": false, "error": "file not found"]
         }
-        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-              let root = scene.windows.first?.rootViewController else {
+        guard let root = topPresenter() else {
             return ["ok": false, "error": "no active iOS window"]
         }
         let ctrl = UIDocumentInteractionController(url: resolved.target)
@@ -646,15 +657,11 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
             let rect = CGRect(x: root.view.bounds.midX, y: root.view.bounds.midY, width: 1, height: 1)
             ctrl.presentOpenInMenu(from: rect, in: root.view, animated: true)
         }
-        return ["ok": true]
+        return ["ok": true, "message": "Opened in viewer"]
     }
 
     func documentInteractionControllerViewControllerForPreview(_ controller: UIDocumentInteractionController) -> UIViewController {
-        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-           let root = scene.windows.first?.rootViewController {
-            return root
-        }
-        return UIViewController()
+        return topPresenter() ?? UIViewController()
     }
 
     private func iosFsTransferMany(paths: [String], destDir: String, move: Bool) -> [String: Any] {
@@ -726,33 +733,183 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
         return ["ok": true, "count": done]
     }
 
-    private func iosExportFiles(paths: [String]) -> [String: Any] {
+    private func topPresenter() -> UIViewController? {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let ws = scene as? UIWindowScene else { continue }
+            if let win = ws.windows.first(where: { $0.isKeyWindow }) ?? ws.windows.first,
+               var top = win.rootViewController {
+                while let next = top.presentedViewController {
+                    top = next
+                }
+                return top
+            }
+        }
+        return nil
+    }
+
+    private func collectIosFileURLs(paths: [String]) -> [URL] {
         var urls: [URL] = []
         let fm = FileManager.default
         for p in paths {
             guard let src = safeIosURL(relPath: p), !src.cleanRel.isEmpty else { continue }
             var isDir: ObjCBool = false
-            if fm.fileExists(atPath: src.target.path, isDirectory: &isDir) {
-                if isDir.boolValue {
-                    // Export files inside selected folder so Save to Photos / Files works cleanly.
-                    if let kids = try? fm.contentsOfDirectory(at: src.target, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
-                        for k in kids {
-                            let kd = (try? k.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                            if !kd {
-                                urls.append(k)
-                            }
+            guard fm.fileExists(atPath: src.target.path, isDirectory: &isDir) else { continue }
+            if isDir.boolValue {
+                if let en = fm.enumerator(at: src.target, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+                    while let item = en.nextObject() as? URL {
+                        let kd = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                        if !kd {
+                            urls.append(item)
                         }
                     }
-                } else {
-                    urls.append(src.target)
+                }
+            } else {
+                urls.append(src.target)
+            }
+        }
+        return urls
+    }
+
+    private func iosSaveToPhotos(reqId: String, paths: [String], move: Bool) {
+        let urls = collectIosFileURLs(paths: paths)
+        let imgExts: Set<String> = ["png", "jpg", "jpeg", "jfif", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff", "avif"]
+        let nativeImgExts: Set<String> = ["png", "jpg", "jpeg", "heic", "heif", "gif", "tif", "tiff"]
+        let vidExts: Set<String> = ["mp4", "mov", "m4v", "3gp"]
+
+        var photoURLs: [URL] = []
+        var imageObjects: [UIImage] = []
+        var videoURLs: [URL] = []
+        var exportedSources: [URL] = []
+
+        for u in urls {
+            let ext = u.pathExtension.lowercased()
+            if nativeImgExts.contains(ext) {
+                photoURLs.append(u)
+                exportedSources.append(u)
+            } else if imgExts.contains(ext) {
+                if let img = UIImage(contentsOfFile: u.path) {
+                    imageObjects.append(img)
+                    exportedSources.append(u)
+                }
+            } else if vidExts.contains(ext) {
+                videoURLs.append(u)
+                exportedSources.append(u)
+            }
+        }
+
+        let totalCount = exportedSources.count
+        guard totalCount > 0 else {
+            sendCallback(id: reqId, payload: [
+                "ok": false,
+                "error": "No supported images or videos selected (supports JPG, PNG, HEIC, WebP, GIF, MP4, MOV).",
+            ])
+            return
+        }
+
+        let capturedPhotos = photoURLs
+        let capturedVideos = videoURLs
+        let capturedSources = exportedSources
+        let capturedImages = imageObjects
+
+        let performSave: @Sendable () -> Void = { [weak self] in
+            PHPhotoLibrary.shared().performChanges({
+                for u in capturedPhotos {
+                    PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: u)
+                }
+                for img in capturedImages {
+                    PHAssetChangeRequest.creationRequestForAsset(from: img)
+                }
+                for v in capturedVideos {
+                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: v)
+                }
+            }) { success, err in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if success {
+                        if move {
+                            let fm = FileManager.default
+                            for s in capturedSources {
+                                try? fm.removeItem(at: s)
+                            }
+                        }
+                        let verb = move ? "Moved" : "Saved"
+                        self.sendCallback(id: reqId, payload: [
+                            "ok": true,
+                            "count": totalCount,
+                            "message": "\(verb) \(totalCount) item(s) to iPhone Photos",
+                        ])
+                    } else {
+                        self.sendCallback(id: reqId, payload: [
+                            "ok": false,
+                            "error": err?.localizedDescription ?? "Failed to save to iPhone Photos",
+                        ])
+                    }
                 }
             }
         }
-        guard !urls.isEmpty else {
-            return ["ok": false, "error": "select at least one file to save to Photos or Files"]
+
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
+            if status == .authorized || status == .limited {
+                performSave()
+            } else {
+                Task { @MainActor in
+                    self?.sendCallback(id: reqId, payload: [
+                        "ok": false,
+                        "error": "Photos access denied. Enable FMSP -> Photos -> Add Photos Only in iPhone Settings.",
+                    ])
+                }
+            }
         }
-        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-              let root = scene.windows.first?.rootViewController else {
+    }
+
+    private func iosSaveToFiles(reqId: String, paths: [String], move: Bool) {
+        let urls = collectIosFileURLs(paths: paths)
+        guard !urls.isEmpty else {
+            sendCallback(id: reqId, payload: ["ok": false, "error": "Select at least one file first"])
+            return
+        }
+        guard let root = topPresenter() else {
+            sendCallback(id: reqId, payload: ["ok": false, "error": "No active iOS window"])
+            return
+        }
+        self.pickerReqId = reqId
+        self.pickerCount = urls.count
+        self.pickerWasMove = move
+        let picker = UIDocumentPickerViewController(forExporting: urls, asCopy: !move)
+        picker.delegate = self
+        root.present(picker, animated: true, completion: nil)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        let rid = self.pickerReqId
+        let cnt = max(urls.count, self.pickerCount)
+        let verb = self.pickerWasMove ? "Moved" : "Saved"
+        self.pickerReqId = ""
+        self.pickerCount = 0
+        self.pickerWasMove = false
+        guard !rid.isEmpty else { return }
+        sendCallback(id: rid, payload: [
+            "ok": true,
+            "count": cnt,
+            "message": "\(verb) \(cnt) file(s) to iPhone Files",
+        ])
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        let rid = self.pickerReqId
+        self.pickerReqId = ""
+        self.pickerCount = 0
+        self.pickerWasMove = false
+        guard !rid.isEmpty else { return }
+        sendCallback(id: rid, payload: ["ok": true, "cancelled": true, "message": "Cancelled"])
+    }
+
+    private func iosExportFiles(paths: [String]) -> [String: Any] {
+        let urls = collectIosFileURLs(paths: paths)
+        guard !urls.isEmpty else {
+            return ["ok": false, "error": "select at least one file to share"]
+        }
+        guard let root = topPresenter() else {
             return ["ok": false, "error": "no active iOS window"]
         }
         let vc = UIActivityViewController(activityItems: urls, applicationActivities: nil)
@@ -762,7 +919,7 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
             pop.permittedArrowDirections = []
         }
         root.present(vc, animated: true, completion: nil)
-        return ["ok": true, "count": urls.count]
+        return ["ok": true, "count": urls.count, "message": "Share sheet opened"]
     }
 
     private func notifyWebFSChanged() {

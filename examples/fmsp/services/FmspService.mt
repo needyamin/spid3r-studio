@@ -859,6 +859,78 @@ public class FmspService {
         });
     }
 
+    /// Launch any local file or folder directly in the operating system's default app.
+    public fn open_with_system(self, path: string) -> map {
+        if not self.has_native_fs() {
+            return errors.err_result(errors.make("local", "system open requires native desktop or mobile app"));
+        }
+        let p = entry_model.normalize_path(path);
+        if p == "" or (not file_exists(p) and not is_dir(p)) {
+            return errors.err_result(errors.make("local", "file not found: " + p));
+        }
+        let spec = self.system_open_spec(p);
+        let cmd = string(spec["cmd"]);
+        let args = spec["args"];
+        let opts = spec["opts"];
+        let sr = spawn_process(cmd, args, opts);
+        if sr.is_err() {
+            return errors.err_result(errors.make("local", "cannot launch system app", string(sr.unwrap_err())));
+        }
+        return errors.ok_result({
+            "op": "open_system", "path": p, "cmd": cmd
+        });
+    }
+
+    public fn system_open_spec(self, raw_path: string) -> map {
+        let _ = self;
+        let p = entry_model.normalize_path(raw_path);
+        let is_win = false;
+        try {
+            let os_opt = env("OS");
+            if string(os_opt).lower().contains("windows") {
+                is_win = true;
+            }
+        } catch (_e) {
+            let _ = _e;
+        }
+        if p.len() >= 2 and p.slice(1, 2) == ":" {
+            is_win = true;
+        }
+        if is_win {
+            let winp = p.replace("/", "\\");
+            return {
+                "cmd": "powershell",
+                "args": [
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    "Start-Process -LiteralPath $env:FMSP_TARGET",
+                ],
+                "opts": {
+                    "hidden": true,
+                    "detached": true,
+                    "env": {
+                        "FMSP_TARGET": winp
+                    },
+                },
+            };
+        }
+        let open_cmd = if is_dir("/System/Library") {
+            "open" } else {
+            "xdg-open"
+        };
+        return {
+            "cmd": open_cmd,
+            "args": [p],
+            "opts": {
+                "hidden": true,
+                "detached": true,
+            },
+        };
+    }
+
     /// Detailed metadata for the Properties dialog / Document Inspector.
     public fn file_properties(self, path: string) -> map {
         let p = entry_model.normalize_path(path);
