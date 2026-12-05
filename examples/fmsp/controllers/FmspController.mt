@@ -63,6 +63,11 @@ public fn on_ready() {
     // Re-apply skin AFTER App.mt injects <style data-studio="1"> so FMSP styles
     // always sit last in document.head on desktop WebView2.
     skin.apply();
+    // On iOS native app (WKWebView + studioNative), sync real Documents/FMSP folder.
+    if active_svc != null and not active_svc.has_native_fs() {
+        ios_native_call("ios_fs_list", json_write({"path": ""}), "ios_fs_listed");
+        return;
+    }
     // Start localhost-only (127.0.0.1) loopback media bridge for desktop Video/Audio/Image/PDF playback.
     try {
         if string(state.get_or("media_base_url", "")) == "" {
@@ -182,8 +187,173 @@ fn refresh_remote() {
     }
 }
 
+fn ios_native_call(action: string, payload_json: string, callback_sid: string) {
+    let js = "(function(){"
+        + "var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.studioNative;"
+        + "if(!h||typeof h.postMessage!=='function'){return;}"
+        + "var id='fmsp_io_'+Date.now()+'_'+Math.floor(Math.random()*99999);"
+        + "if(!window.__fmspNatMap){window.__fmspNatMap={};var orig=window.__studioNativeCallback;window.__studioNativeCallback=function(rid,res){var fn=window.__fmspNatMap[rid];if(fn){delete window.__fmspNatMap[rid];fn(res);return;}if(typeof orig==='function'){orig(rid,res);}};}"
+        + "window.__fmspNatMap[id]=function(res){if(window.ipc&&window.ipc.postMessage){window.ipc.postMessage(JSON.stringify({event:'ui',payload:{sid:" + json_write(callback_sid) + ",kind:'click',arg:JSON.stringify(res||{})}}));}};"
+        + "h.postMessage({id:id,action:" + json_write(action) + ",payload:" + payload_json + "});"
+        + "})();";
+    br.eval(js);
+}
+
+fn parse_ios_arg(ev) {
+    if ev == null or type_of(ev) != "map" or not ev.has("arg") {
+        return null;
+    }
+    let raw = string(ev["arg"]);
+    if raw == "" {
+        return null;
+    }
+    try {
+        let info = json_parse(raw);
+        if type_of(info) == "map" {
+            return info;
+        }
+    } catch (_e) {
+        let _ = _e;
+    }
+    return null;
+}
+
+public fn on_ios_fs_listed(ev) {
+    let info = parse_ios_arg(ev);
+    if info == null or not info.has("ok") or info["ok"] != true {
+        return;
+    }
+    state.set("ios_fs_active", true);
+    let cur_path = if info.has("path") {
+        string(info["path"])
+    } else {
+        "FMSP"
+    };
+    state.set("local_path", cur_path);
+    state.set("places", [{
+        "icon": "📱", "label": "On My iPhone (FMSP)", "path": "FMSP"
+    }]);
+    let raw_entries = if info.has("entries") and type_of(info["entries"]) == "list" {
+        info["entries"]
+    } else {
+        []
+    };
+    let normalized = [];
+    for raw in raw_entries {
+        if type_of(raw) != "map" or not raw.has("name") {
+            continue;
+        }
+        let nm = string(raw["name"]);
+        let is_d = raw.has("is_dir") and raw["is_dir"] == true;
+        let sz = if raw.has("size") {
+            int(raw["size"])
+        } else {
+            0
+        };
+        let fp = if raw.has("path") {
+            string(raw["path"])
+        } else {
+            entry_model.join_path(cur_path, nm)
+        };
+        let mt = if raw.has("modified") {
+            int(raw["modified"])
+        } else {
+            0
+        };
+        let item = entry_model.make_entry(nm, is_d, sz, fp, mt);
+        if raw.has("thumb_src") and string(raw["thumb_src"]) != "" {
+            item["thumb_src"] = string(raw["thumb_src"]);
+        }
+        normalized.push(item);
+    }
+    let skey = string(state.get_or("local_sort_key", "name"));
+    let sasc = state.get_or("local_sort_asc", true) == true;
+    let sorted = entry_model.sort_entries_by(normalized, skey, sasc);
+    state.set("local_entries", sorted);
+    state.set("local_ok", true);
+    state.set("local_loading", false);
+    state.drop("local_error");
+}
+
+public fn on_ios_fs_opened(ev) {
+    let info = parse_ios_arg(ev);
+    if info == null or not info.has("ok") or info["ok"] != true {
+        let err = if info != null and info.has("error") {
+            string(info["error"])
+        } else {
+            "Cannot open file"
+        };
+        toast(err, "danger");
+        return;
+    }
+    let path = string(info["path"]);
+    let name = string(info["name"]);
+    let kind = string(info["kind"]);
+    let mime = if info.has("mime") {
+        string(info["mime"])
+    } else {
+        share.guess_mime(name)
+    };
+    clear_viewer_state();
+    state.set("viewer_path", path);
+    state.set("viewer_kind", kind);
+    if kind == "text" {
+        state.set("editor_path", path);
+        state.set("viewer_mode", "edit");
+        state.set("editor_text", if info.has("text") {
+            string(info["text"])
+        } else {
+            ""
+        });
+        return;
+    }
+    let durl = if info.has("data_url") {
+        string(info["data_url"])
+    } else {
+        ""
+    };
+    if kind == "image" {
+        if durl != "" {
+            state.set("viewer_image_src", durl);
+        } else {
+            state.set("viewer_error", "Image too large for inline preview");
+        }
+        return;
+    }
+    if kind == "video" or kind == "audio" or kind == "pdf" {
+        state.set("viewer_media_url", durl);
+        if durl != "" {
+            mount_media_js(kind, durl, "", mime);
+        } else {
+            state.set("viewer_error", "File is over 16 MB — open via Wi-Fi Transfer link to stream.");
+        }
+    }
+}
+
+public fn on_ios_fs_op_done(ev) {
+    let info = parse_ios_arg(ev);
+    if info != null and info.has("ok") and info["ok"] == true {
+        toast("Done", "success");
+    } else {
+        let err = if info != null and info.has("error") {
+            string(info["error"])
+        } else {
+            "Operation failed"
+        };
+        toast(err, "danger");
+    }
+    refresh_local();
+}
+
 fn refresh_local() {
     let dir = entry_model.normalize_path(string(state.get_or("local_path", cfg.downloads_dir())));
+    if active_svc != null and not active_svc.has_native_fs() {
+        ios_native_call("ios_fs_list", json_write({"path": dir}), "ios_fs_listed");
+        if state.get_or("ios_fs_active", false) == true {
+            state.set("local_path", dir);
+            return;
+        }
+    }
     state.set("local_path", dir);
     state.set("local_loading", true);
     state.drop("local_error");
@@ -533,6 +703,18 @@ public fn on_quick_exec(ev) {
         return;
     }
     let dir = string(state.get_or("local_path", cfg.downloads_dir()));
+    if active_svc != null and not active_svc.has_native_fs() and state.get_or("ios_fs_active", false) == true {
+        let target_path = entry_model.join_path(dir, name);
+        if kind == "folder" {
+            ios_native_call("ios_fs_mkdir", json_write({"path": target_path}), "ios_fs_op_done");
+        } else {
+            ios_native_call("ios_fs_write_text", json_write({"path": target_path, "content": ""}), "ios_fs_op_done");
+        }
+        state.drop("quick_open");
+        state.drop("quick_name");
+        br.haptic("light");
+        return;
+    }
     if kind == "folder" {
         let res = active_svc.local_mkdir(entry_model.join_path(dir, name));
         if errors.is_ok_result(res) {
@@ -631,13 +813,15 @@ public fn on_share_native_started(ev) {
         toast("Wi-Fi Transfer failed to start", "danger");
         return;
     }
-    let parsed = json_parse(raw);
-    if parsed.is_err() {
+    let info = null;
+    try {
+        info = json_parse(raw);
+    } catch (_e) {
+        let _ = _e;
         toast("Wi-Fi Transfer returned invalid response", "danger");
         return;
     }
-    let info = parsed.unwrap();
-    if type_of(info) != "map" or info.get("ok") != true {
+    if type_of(info) != "map" or not info.has("ok") or info["ok"] != true {
         let err = if type_of(info) == "map" and info.has("error") {
             string(info["error"])
         } else {
@@ -657,6 +841,7 @@ public fn on_share_native_started(ev) {
     state.set("share_port", port);
     state.set("share_dir", "ios://Documents/FMSP");
     toast("Wi-Fi Transfer live: " + link, "success");
+    ios_native_call("ios_fs_list", json_write({"path": ""}), "ios_fs_listed");
     try {
         br.open_url(link);
     } catch (_e) {
@@ -947,6 +1132,17 @@ public fn on_local_open(ev) {
 fn open_local_path(raw_path: string) {
     let path = entry_model.normalize_path(raw_path);
     if active_svc == null {
+        return;
+    }
+    if not active_svc.has_native_fs() and state.get_or("ios_fs_active", false) == true {
+        let cur_list = state.get_list("local_entries");
+        for item in cur_list {
+            if entry_model.normalize_path(string(item["path"])) == path and item["is_dir"] == true {
+                switch_local(path);
+                return;
+            }
+        }
+        ios_native_call("ios_fs_read_file", json_write({"path": path}), "ios_fs_opened");
         return;
     }
     if active_svc.is_local_dir(path) {
@@ -1386,6 +1582,12 @@ public fn on_local_delete_confirm(_ev) {
     if path == "" or active_svc == null {
         return;
     }
+    if not active_svc.has_native_fs() and state.get_or("ios_fs_active", false) == true {
+        state.drop("confirm_local_delete");
+        state.drop("editor_path");
+        ios_native_call("ios_fs_delete", json_write({"path": path}), "ios_fs_op_done");
+        return;
+    }
     let res = active_svc.local_delete(path);
     if errors.is_ok_result(res) {
         toast("Deleted: " + entry_model.base_name(path), "success");
@@ -1429,6 +1631,12 @@ public fn on_local_rename_exec(_ev) {
     }
     let parent = entry_model.parent_path(old_path);
     let new_path = entry_model.join_path(parent, new_name);
+    if not active_svc.has_native_fs() and state.get_or("ios_fs_active", false) == true {
+        state.drop("rename_local_target");
+        state.drop("rename_local_name");
+        ios_native_call("ios_fs_rename", json_write({"path": old_path, "new_name": new_name}), "ios_fs_op_done");
+        return;
+    }
     let res = active_svc.local_rename(old_path, new_path);
     if errors.is_ok_result(res) {
         toast("Renamed to " + new_name, "success");
@@ -1500,6 +1708,11 @@ public fn on_editor_save(_ev) {
     let path = string(state.get_or("editor_path", ""));
     let content = string(state.get_or("editor_text", ""));
     if path == "" or active_svc == null {
+        return;
+    }
+    if not active_svc.has_native_fs() and state.get_or("ios_fs_active", false) == true {
+        state.drop("editor_dirty");
+        ios_native_call("ios_fs_write_text", json_write({"path": path, "content": content}), "ios_fs_op_done");
         return;
     }
     let res = active_svc.write_text(path, content);

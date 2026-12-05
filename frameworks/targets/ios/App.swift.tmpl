@@ -241,6 +241,26 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
             lanServer?.stop()
             lanServer = nil
             sendCallback(id: reqId, payload: ["ok": true])
+        case "ios_fs_list":
+            let rel = (payload["path"] as? String) ?? ""
+            sendCallback(id: reqId, payload: iosFsList(relPath: rel))
+        case "ios_fs_mkdir":
+            let rel = (payload["path"] as? String) ?? ""
+            sendCallback(id: reqId, payload: iosFsMkdir(relPath: rel))
+        case "ios_fs_write_text":
+            let rel = (payload["path"] as? String) ?? ""
+            let content = (payload["content"] as? String) ?? ""
+            sendCallback(id: reqId, payload: iosFsWriteText(relPath: rel, content: content))
+        case "ios_fs_read_file":
+            let rel = (payload["path"] as? String) ?? ""
+            sendCallback(id: reqId, payload: iosFsReadFile(relPath: rel))
+        case "ios_fs_rename":
+            let rel = (payload["path"] as? String) ?? ""
+            let newName = (payload["new_name"] as? String) ?? ""
+            sendCallback(id: reqId, payload: iosFsRename(relPath: rel, newName: newName))
+        case "ios_fs_delete":
+            let rel = (payload["path"] as? String) ?? ""
+            sendCallback(id: reqId, payload: iosFsDelete(relPath: rel))
         default:
             sendCallback(id: reqId, payload: ["ok": false, "error": "unknown native action"])
         }
@@ -382,7 +402,222 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
         }
     }
 
-    // MARK: - Native iOS Wi-Fi Transfer Server (Network.framework)
+    // MARK: - Native iOS Documents Filesystem Bridge + Wi-Fi Transfer Server
+
+    private func fmspRootURL() -> URL? {
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let shareRoot = docs.appendingPathComponent("FMSP", isDirectory: true).standardizedFileURL
+        try? FileManager.default.createDirectory(at: shareRoot, withIntermediateDirectories: true)
+        let readme = shareRoot.appendingPathComponent("Welcome.txt")
+        if !FileManager.default.fileExists(atPath: readme.path) {
+            let note = "Welcome to FMSP on iPhone.\nFiles uploaded via Wi-Fi Transfer appear here automatically.\n"
+            try? Data(note.utf8).write(to: readme)
+        }
+        return shareRoot
+    }
+
+    private func normalizeIosRel(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: CharacterSet(charactersIn: " /\t\r\n"))
+        if s == "storage" || s == "storage/downloads" || s == "Documents" || s == "FMSP" || s == "." {
+            return ""
+        }
+        for prefix in ["storage/downloads/", "storage/", "Documents/", "FMSP/"] {
+            if s.hasPrefix(prefix) {
+                s = String(s.dropFirst(prefix.count))
+                break
+            }
+        }
+        return s.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    private func safeIosURL(relPath: String) -> (root: URL, target: URL, cleanRel: String)? {
+        guard let root = fmspRootURL() else { return nil }
+        let clean = normalizeIosRel(relPath)
+        if clean.isEmpty {
+            return (root, root, "")
+        }
+        let parts = clean.split(separator: "/").map(String.init)
+        for p in parts {
+            if p.isEmpty || p == "." || p == ".." {
+                return nil
+            }
+        }
+        let target = parts.reduce(root) { $0.appendingPathComponent($1) }.standardizedFileURL
+        guard target.path == root.path || target.path.hasPrefix(root.path + "/") else {
+            return nil
+        }
+        return (root, target, clean)
+    }
+
+    private func iosFsList(relPath: String) -> [String: Any] {
+        guard let resolved = safeIosURL(relPath: relPath) else {
+            return ["ok": false, "error": "invalid folder path"]
+        }
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(
+            at: resolved.target,
+            includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return ["ok": false, "error": "cannot read folder"]
+        }
+        let displayDir = resolved.cleanRel.isEmpty ? "FMSP" : "FMSP/\(resolved.cleanRel)"
+        var entries: [[String: Any]] = []
+        for url in items {
+            let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
+            let isDir = vals?.isDirectory ?? false
+            let size = vals?.fileSize ?? 0
+            let mod = Int(vals?.contentModificationDate?.timeIntervalSince1970 ?? 0)
+            let name = url.lastPathComponent
+            let ext = isDir ? "" : url.pathExtension.lowercased()
+            let childPath = "\(displayDir)/\(name)"
+            var thumb = ""
+            if !isDir && size > 0 && size <= 524_288 && ["png", "jpg", "jpeg", "gif", "webp"].contains(ext) {
+                if let data = try? Data(contentsOf: url) {
+                    let mime = StudioLanServer.mimeType(for: ext)
+                    thumb = "data:\(mime);base64,\(data.base64EncodedString())"
+                }
+            }
+            entries.append([
+                "name": name,
+                "path": childPath,
+                "is_dir": isDir,
+                "size": size,
+                "modified": mod,
+                "ext": ext,
+                "thumb_src": thumb,
+            ])
+        }
+        entries.sort { a, b in
+            let ad = (a["is_dir"] as? Bool) ?? false
+            let bd = (b["is_dir"] as? Bool) ?? false
+            if ad != bd { return ad }
+            return ((a["name"] as? String) ?? "").lowercased() < ((b["name"] as? String) ?? "").lowercased()
+        }
+        return ["ok": true, "path": displayDir, "entries": entries]
+    }
+
+    private func iosFsMkdir(relPath: String) -> [String: Any] {
+        guard let resolved = safeIosURL(relPath: relPath), !resolved.cleanRel.isEmpty else {
+            return ["ok": false, "error": "invalid folder name"]
+        }
+        do {
+            try FileManager.default.createDirectory(at: resolved.target, withIntermediateDirectories: true)
+            return ["ok": true, "path": "FMSP/\(resolved.cleanRel)"]
+        } catch {
+            return ["ok": false, "error": error.localizedDescription]
+        }
+    }
+
+    private func iosFsWriteText(relPath: String, content: String) -> [String: Any] {
+        guard let resolved = safeIosURL(relPath: relPath), !resolved.cleanRel.isEmpty else {
+            return ["ok": false, "error": "invalid file path"]
+        }
+        do {
+            try FileManager.default.createDirectory(at: resolved.target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(content.utf8).write(to: resolved.target, options: .atomic)
+            return ["ok": true, "path": "FMSP/\(resolved.cleanRel)"]
+        } catch {
+            return ["ok": false, "error": error.localizedDescription]
+        }
+    }
+
+    private func iosFsReadFile(relPath: String) -> [String: Any] {
+        guard let resolved = safeIosURL(relPath: relPath), !resolved.cleanRel.isEmpty else {
+            return ["ok": false, "error": "invalid file path"]
+        }
+        guard let data = try? Data(contentsOf: resolved.target) else {
+            return ["ok": false, "error": "file not found"]
+        }
+        let name = resolved.target.lastPathComponent
+        let ext = resolved.target.pathExtension.lowercased()
+        let mime = StudioLanServer.mimeType(for: ext)
+        let displayPath = "FMSP/\(resolved.cleanRel)"
+        let textExts = ["txt", "md", "json", "csv", "log", "xml", "yaml", "yml", "toml", "ini", "html", "htm", "css", "js", "ts", "py", "rs", "mt", "matrix", "swift", "sh"]
+        if textExts.contains(ext) && data.count <= 2_097_152, let txt = String(data: data, encoding: .utf8) {
+            return [
+                "ok": true,
+                "path": displayPath,
+                "name": name,
+                "ext": ext,
+                "kind": "text",
+                "size": data.count,
+                "text": txt,
+            ]
+        }
+        let imgExts = ["png", "jpg", "jpeg", "gif", "webp", "svg"]
+        let vidExts = ["mp4", "mov", "webm", "m4v"]
+        let audExts = ["mp3", "wav", "m4a", "aac", "ogg"]
+        var kind = "binary"
+        if imgExts.contains(ext) { kind = "image" }
+        else if vidExts.contains(ext) { kind = "video" }
+        else if audExts.contains(ext) { kind = "audio" }
+        else if ext == "pdf" { kind = "pdf" }
+
+        if data.count <= 16_777_216 {
+            let dataUrl = "data:\(mime);base64,\(data.base64EncodedString())"
+            return [
+                "ok": true,
+                "path": displayPath,
+                "name": name,
+                "ext": ext,
+                "kind": kind,
+                "mime": mime,
+                "size": data.count,
+                "data_url": dataUrl,
+            ]
+        }
+        return [
+            "ok": true,
+            "path": displayPath,
+            "name": name,
+            "ext": ext,
+            "kind": kind,
+            "mime": mime,
+            "size": data.count,
+            "data_url": "",
+        ]
+    }
+
+    private func iosFsRename(relPath: String, newName: String) -> [String: Any] {
+        let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "..", with: "_")
+        guard !clean.isEmpty,
+              let resolved = safeIosURL(relPath: relPath),
+              !resolved.cleanRel.isEmpty else {
+            return ["ok": false, "error": "invalid rename"]
+        }
+        let dst = resolved.target.deletingLastPathComponent().appendingPathComponent(clean)
+        do {
+            try FileManager.default.moveItem(at: resolved.target, to: dst)
+            return ["ok": true]
+        } catch {
+            return ["ok": false, "error": error.localizedDescription]
+        }
+    }
+
+    private func iosFsDelete(relPath: String) -> [String: Any] {
+        guard let resolved = safeIosURL(relPath: relPath), !resolved.cleanRel.isEmpty else {
+            return ["ok": false, "error": "cannot delete root"]
+        }
+        do {
+            try FileManager.default.removeItem(at: resolved.target)
+            return ["ok": true]
+        } catch {
+            return ["ok": false, "error": error.localizedDescription]
+        }
+    }
+
+    private func notifyWebFSChanged() {
+        guard let wv = webView else { return }
+        wv.evaluateJavaScript(
+            "if(window.ipc&&window.ipc.postMessage){window.ipc.postMessage(JSON.stringify({event:'ui',payload:{sid:'local_refresh',kind:'click',arg:''}}));}",
+            completionHandler: nil
+        )
+    }
 
     private func startLanShare(reqId: String, preferredPort: Int, token: String) {
         if let existing = lanServer, existing.isRunning {
@@ -394,23 +629,15 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
             ])
             return
         }
-        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+        guard let shareRoot = fmspRootURL() else {
             sendCallback(id: reqId, payload: ["ok": false, "error": "iOS Documents directory unavailable"])
             return
         }
-        let shareRoot = docs.appendingPathComponent("FMSP", isDirectory: true)
-        do {
-            try FileManager.default.createDirectory(at: shareRoot, withIntermediateDirectories: true)
-            let readme = shareRoot.appendingPathComponent("Welcome.txt")
-            if !FileManager.default.fileExists(atPath: readme.path) {
-                let note = "FMSP Wi-Fi Transfer is active on this iPhone.\nUpload files from any browser on the same Wi-Fi network.\n"
-                try? Data(note.utf8).write(to: readme)
+        let srv = StudioLanServer(rootURL: shareRoot, token: token) { [weak self] in
+            Task { @MainActor in
+                self?.notifyWebFSChanged()
             }
-        } catch {
-            sendCallback(id: reqId, payload: ["ok": false, "error": "cannot prepare share folder: \(error.localizedDescription)"])
-            return
         }
-        let srv = StudioLanServer(rootURL: shareRoot, token: token)
         self.lanServer = srv
         srv.start(preferredPort: preferredPort) { [weak self] ok, errMsg in
             Task { @MainActor in
@@ -554,6 +781,7 @@ private final class StudioSchemeHandler: NSObject, WKURLSchemeHandler {
 private final class StudioLanServer: @unchecked Sendable {
     private let rootURL: URL
     private let token: String
+    private let onChange: @Sendable () -> Void
     private let queue = DispatchQueue(label: "sh.appstudio.lanshare", qos: .userInitiated)
     private var listener: NWListener?
     private var startSettled = false
@@ -565,9 +793,10 @@ private final class StudioLanServer: @unchecked Sendable {
         return "http://\(hostIP):\(boundPort)/?token=\(token)"
     }
 
-    init(rootURL: URL, token: String) {
+    init(rootURL: URL, token: String, onChange: @escaping @Sendable () -> Void = {}) {
         self.rootURL = rootURL.standardizedFileURL
         self.token = token
+        self.onChange = onChange
     }
 
     func start(preferredPort: Int, completion: @escaping @Sendable (Bool, String) -> Void) {
@@ -779,6 +1008,14 @@ private final class StudioLanServer: @unchecked Sendable {
             handleMkdir(connection: connection, relPath: query["path"] ?? "")
             return
         }
+        if method == "POST" && path == "/api/newfile" {
+            handleSave(connection: connection, relPath: query["path"] ?? "", body: body)
+            return
+        }
+        if method == "POST" && path == "/api/save" {
+            handleSave(connection: connection, relPath: query["path"] ?? "", body: body)
+            return
+        }
         if method == "POST" && path == "/api/delete" {
             handleDelete(connection: connection, relPath: query["path"] ?? "")
             return
@@ -895,7 +1132,23 @@ private final class StudioLanServer: @unchecked Sendable {
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try body.write(to: dest, options: .atomic)
+            onChange()
             sendJSON(connection, status: 200, obj: ["ok": true, "name": cleanName, "size": body.count])
+        } catch {
+            sendJSON(connection, status: 500, obj: ["ok": false, "error": error.localizedDescription])
+        }
+    }
+
+    private func handleSave(connection: NWConnection, relPath: String, body: Data) {
+        guard let url = safeURL(for: relPath), url.path != rootURL.path else {
+            sendJSON(connection, status: 400, obj: ["ok": false, "error": "invalid file path"])
+            return
+        }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try body.write(to: url, options: .atomic)
+            onChange()
+            sendJSON(connection, status: 200, obj: ["ok": true, "size": body.count])
         } catch {
             sendJSON(connection, status: 500, obj: ["ok": false, "error": error.localizedDescription])
         }
@@ -908,6 +1161,7 @@ private final class StudioLanServer: @unchecked Sendable {
         }
         do {
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            onChange()
             sendJSON(connection, status: 200, obj: ["ok": true])
         } catch {
             sendJSON(connection, status: 500, obj: ["ok": false, "error": error.localizedDescription])
@@ -921,6 +1175,7 @@ private final class StudioLanServer: @unchecked Sendable {
         }
         do {
             try FileManager.default.removeItem(at: url)
+            onChange()
             sendJSON(connection, status: 200, obj: ["ok": true])
         } catch {
             sendJSON(connection, status: 500, obj: ["ok": false, "error": error.localizedDescription])
@@ -940,6 +1195,7 @@ private final class StudioLanServer: @unchecked Sendable {
         let dst = src.deletingLastPathComponent().appendingPathComponent(clean)
         do {
             try FileManager.default.moveItem(at: src, to: dst)
+            onChange()
             sendJSON(connection, status: 200, obj: ["ok": true])
         } catch {
             sendJSON(connection, status: 500, obj: ["ok": false, "error": error.localizedDescription])
@@ -979,7 +1235,7 @@ private final class StudioLanServer: @unchecked Sendable {
         })
     }
 
-    private static func mimeType(for ext: String) -> String {
+    static func mimeType(for ext: String) -> String {
         switch ext.lowercased() {
         case "png": return "image/png"
         case "jpg", "jpeg": return "image/jpeg"
@@ -1005,64 +1261,196 @@ private final class StudioLanServer: @unchecked Sendable {
         return """
         <!doctype html>
         <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-        <title>FMSP Wi-Fi Transfer</title>
+        <title>FMSP Share — Web File Manager</title>
         <style>
-        *{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;background:#F2F2F7;color:#1C1C1E}
-        .bar{position:sticky;top:0;background:#fff;border-bottom:1px solid #E5E5EA;padding:12px 16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;z-index:10}
-        .title{font-weight:700;font-size:17px;flex:1}.btn{border:none;border-radius:10px;padding:9px 14px;font-weight:600;font-size:14px;cursor:pointer;background:#007AFF;color:#fff}
-        .btn.sec{background:#E5E5EA;color:#1C1C1E}.btn.del{background:#FF3B30;color:#fff}
-        .wrap{max-width:920px;margin:16px auto;padding:0 14px}.card{background:#fff;border-radius:14px;border:1px solid #E5E5EA;overflow:hidden}
-        .row{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid #F2F2F7}.row:last-child{border-bottom:none}
-        .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;cursor:pointer}
-        .meta{font-size:12px;color:#6E6E73}.preview{margin-top:14px;background:#fff;border-radius:14px;border:1px solid #E5E5EA;padding:14px;display:none}
-        .preview img,.preview video,.preview audio,.preview iframe{max-width:100%;border-radius:10px;display:block;margin:8px auto}
-        .preview iframe{width:100%;height:70vh;border:1px solid #E5E5EA}
+        :root{--bg:#F2F2F7;--surf:#FFFFFF;--surf2:#F8F8FA;--text:#1C1C1E;--sub:#6E6E73;--border:#E5E5EA;--blue:#007AFF;--tint:rgba(0,122,255,.11);--red:#FF3B30;}
+        *{box-sizing:border-box}html,body{margin:0;height:100%;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',Roboto,sans-serif;background:var(--bg);color:var(--text)}
+        .app{display:grid;grid-template-columns:248px minmax(0,1fr);gap:14px;max-width:1360px;margin:0 auto;padding:14px;min-height:100dvh}
+        .side{background:#F5F5F7;border:1px solid var(--border);border-radius:16px;padding:14px 10px;display:flex;flex-direction:column;gap:6px;align-self:start;position:sticky;top:14px}
+        .brand{display:flex;align-items:center;gap:10px;padding:4px 8px 12px;border-bottom:1px solid var(--border);margin-bottom:4px}
+        .brand-ic{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#0A84FF,#5E5CE6);color:#fff;display:flex;align-items:center;justify-content:center;font-size:18px}
+        .brand-t{font-weight:700;font-size:15px}.brand-s{font-size:11.5px;color:var(--sub)}
+        .shead{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--sub);padding:8px 10px 4px}
+        .sitem{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:10px;cursor:pointer;font-size:13.5px;border:none;background:transparent;color:var(--text);width:100%;text-align:left}
+        .sitem:hover{background:rgba(0,0,0,.04)}.sitem.on{background:var(--tint);color:var(--blue);font-weight:600}
+        .sitem .cnt{margin-left:auto;font-size:11.5px;color:var(--sub)}
+        .main{background:var(--surf);border:1px solid var(--border);border-radius:16px;padding:16px 18px;display:flex;flex-direction:column;gap:12px;min-width:0}
+        .top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+        .crumbs{display:flex;align-items:center;gap:4px;flex:1;min-width:140px;flex-wrap:wrap;font-size:15px;font-weight:700}
+        .crumb{border:none;background:none;color:var(--blue);font-weight:650;font-size:15px;cursor:pointer;padding:2px 4px;border-radius:6px}.crumb:hover{background:var(--tint)}
+        .search{padding:8px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surf2);font-size:14px;min-width:170px;outline:none}.search:focus{border-color:var(--blue);background:#fff}
+        .toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px solid var(--border)}
+        .btn{border:none;border-radius:10px;padding:8px 13px;font-weight:600;font-size:13px;cursor:pointer;background:var(--blue);color:#fff;display:inline-flex;align-items:center;gap:5px}
+        .btn.sec{background:var(--surf2);color:var(--text);border:1px solid var(--border)}.btn.del{background:rgba(255,59,48,.12);color:var(--red)}
+        .btn.on{background:var(--tint);color:var(--blue);border-color:transparent}
+        .drop{border:2px dashed #C7C7CC;border-radius:12px;padding:14px;text-align:center;color:var(--sub);font-size:13px;background:var(--surf2);transition:.15s}
+        .drop.over{border-color:var(--blue);background:var(--tint);color:var(--blue)}
+        .list{display:flex;flex-direction:column}
+        .row{display:grid;grid-template-columns:minmax(0,1fr) 86px auto;align-items:center;gap:10px;padding:10px 10px;border-bottom:1px solid #F2F2F7;border-radius:10px}
+        .row:hover{background:var(--surf2)}.row-main{display:flex;align-items:center;gap:10px;min-width:0;cursor:pointer}
+        .thumb{width:40px;height:40px;border-radius:9px;object-fit:cover;background:var(--surf2);border:1px solid var(--border);flex:none}
+        .ic{width:40px;height:40px;border-radius:9px;background:var(--surf2);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;font-size:20px;flex:none}
+        .nm{font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sub{font-size:12px;color:var(--sub)}
+        .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:12px}
+        .tile{border:1px solid var(--border);border-radius:13px;padding:10px;background:#fff;display:flex;flex-direction:column;gap:8px;cursor:pointer;transition:.12s}
+        .tile:hover{border-color:#C7C7CC;transform:translateY(-1px);box-shadow:0 4px 14px rgba(0,0,0,.05)}
+        .tile-media{width:100%;aspect-ratio:4/3;border-radius:9px;background:var(--surf2);display:flex;align-items:center;justify-content:center;overflow:hidden;font-size:34px}
+        .tile-media img{width:100%;height:100%;object-fit:cover}
+        .acts{display:flex;gap:5px;flex-wrap:wrap}.acts .btn{padding:5px 9px;font-size:12px;border-radius:8px}
+        .status{margin-top:auto;padding-top:10px;border-top:1px solid var(--border);font-size:12px;color:var(--sub);display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px}
+        .modal{position:fixed;inset:0;background:rgba(15,23,42,.55);backdrop-filter:blur(3px);display:none;align-items:center;justify-content:center;padding:16px;z-index:50}
+        .modal.on{display:flex}.sheet{background:#fff;border-radius:16px;max-width:960px;width:100%;max-height:90dvh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.28)}
+        .sheet-h{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--border)}.sheet-h strong{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .sheet-b{padding:14px 16px;overflow:auto;flex:1;background:var(--surf2);display:flex;flex-direction:column;align-items:center;justify-content:center}
+        .sheet-b img,.sheet-b video{max-width:100%;max-height:70dvh;border-radius:10px}.sheet-b audio{width:100%;max-width:520px}
+        .sheet-b iframe{width:100%;height:72dvh;border:1px solid var(--border);border-radius:10px;background:#fff}
+        .sheet-b textarea{width:100%;min-height:60dvh;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;padding:12px;border-radius:10px;border:1px solid var(--border);outline:none}
+        @media(max-width:820px){.app{grid-template-columns:1fr;padding:10px}.side{position:static;flex-direction:row;overflow-x:auto;padding:8px}.brand,.shead{display:none}.sitem{width:auto;white-space:nowrap;flex:none;background:#fff;border:1px solid var(--border)}.row{grid-template-columns:minmax(0,1fr) auto}.row .sz{display:none}}
         </style></head><body>
-        <div class="bar"><div class="title" id="crumb">FMSP Wi-Fi Transfer</div>
-        <button class="btn sec" id="upBtn">Up</button>
-        <button class="btn sec" id="mkBtn">+ Folder</button>
-        <label class="btn">Upload<input id="up" type="file" multiple style="display:none"></label></div>
-        <div class="wrap"><div class="card" id="list">Loading…</div>
-        <div class="preview" id="prev"></div></div>
+        <div class="app">
+          <aside class="side">
+            <div class="brand"><div class="brand-ic">📁</div><div><div class="brand-t">FMSP Share</div><div class="brand-s">iPhone Wi-Fi Transfer</div></div></div>
+            <div class="shead">My Files</div>
+            <button class="sitem on" data-f="all">🗂 All Files <span class="cnt" id="c-all">0</span></button>
+            <button class="sitem" data-f="folders">📁 Folders <span class="cnt" id="c-folders">0</span></button>
+            <button class="sitem" data-f="images">🖼 Images <span class="cnt" id="c-images">0</span></button>
+            <button class="sitem" data-f="videos">🎬 Videos <span class="cnt" id="c-videos">0</span></button>
+            <button class="sitem" data-f="audio">🎵 Audio <span class="cnt" id="c-audio">0</span></button>
+            <button class="sitem" data-f="docs">📄 Documents <span class="cnt" id="c-docs">0</span></button>
+          </aside>
+          <main class="main">
+            <div class="top">
+              <div class="crumbs" id="crumbs"></div>
+              <input class="search" id="q" type="search" placeholder="Search files…">
+            </div>
+            <div class="toolbar">
+              <button class="btn sec" id="upBtn">⬆ Up</button>
+              <label class="btn">⬆ Upload Files<input id="up" type="file" multiple style="display:none"></label>
+              <button class="btn sec" id="mkBtn">+ Folder</button>
+              <button class="btn sec" id="nfBtn">+ New File</button>
+              <button class="btn sec" id="refBtn">🔄 Refresh</button>
+              <div style="margin-left:auto;display:flex;gap:6px">
+                <button class="btn sec on" id="vList">☰ List</button>
+                <button class="btn sec" id="vGrid">▦ Grid</button>
+              </div>
+            </div>
+            <div class="drop" id="drop">Drag & drop files or photos anywhere here to upload directly to iPhone FMSP</div>
+            <div id="content">Loading…</div>
+            <div class="status"><span id="stLeft">Ready</span><span id="stRight">Connected over Wi-Fi</span></div>
+          </main>
+        </div>
+        <div class="modal" id="modal"><div class="sheet">
+          <div class="sheet-h"><strong id="mTitle"></strong><button class="btn" id="mSave" style="display:none">Save</button><a class="btn sec" id="mDl" download>Download</a><button class="btn sec" id="mClose">✕</button></div>
+          <div class="sheet-b" id="mBody"></div>
+        </div></div>
         <script>
-        const T='\(token)';let cur='';
+        const T='\(token)';let cur='',entries=[],flt='all',view='list',search='',editPath='';
+        const IMG=['png','jpg','jpeg','gif','webp','svg'],VID=['mp4','mov','webm','m4v'],AUD=['mp3','wav','m4a','aac','ogg'],DOC=['pdf','txt','md','json','csv','log','html','htm','css','js','py','mt','swift'];
         const q=p=>'?token='+encodeURIComponent(T)+(p?'&path='+encodeURIComponent(p):'');
+        const fmtSize=n=>n>1048576?(n/1048576).toFixed(1)+' MB':(n>1024?Math.round(n/1024)+' KB':n+' B');
+        const catOf=e=>e.is_dir?'folder':IMG.includes(e.ext)?'image':VID.includes(e.ext)?'video':AUD.includes(e.ext)?'audio':DOC.includes(e.ext)?'doc':'other';
+        const iconOf=e=>e.is_dir?'📁':IMG.includes(e.ext)?'🖼':VID.includes(e.ext)?'🎬':AUD.includes(e.ext)?'🎵':e.ext==='pdf'?'📕':'📄';
         async function load(p){
-          cur=p||'';document.getElementById('crumb').textContent='FMSP / '+(cur||'Home');
-          const r=await fetch('/api/list'+q(cur));const j=await r.json();
-          const el=document.getElementById('list');el.innerHTML='';
-          if(!j.ok||!j.entries.length){el.innerHTML='<div class="row"><span class="meta">Empty folder — tap Upload to add files.</span></div>';return;}
-          j.entries.forEach(e=>{
-            const row=document.createElement('div');row.className='row';
-            const nm=document.createElement('div');nm.className='name';
-            nm.textContent=(e.is_dir?'📁 ':'📄 ')+e.name;
-            nm.onclick=()=>e.is_dir?load(e.path):openFile(e);
-            const mt=document.createElement('span');mt.className='meta';
-            mt.textContent=e.is_dir?'Folder':(e.size>1048576?(e.size/1048576).toFixed(1)+' MB':Math.max(1,Math.round(e.size/1024))+' KB');
-            const dl=document.createElement('button');dl.className='btn sec';dl.textContent=e.is_dir?'Open':'View';
-            dl.onclick=()=>e.is_dir?load(e.path):openFile(e);
-            const rm=document.createElement('button');rm.className='btn del';rm.textContent='Delete';
-            rm.onclick=async()=>{if(!confirm('Delete '+e.name+'?'))return;await fetch('/api/delete'+q(e.path),{method:'POST'});load(cur);};
-            row.append(nm,mt,dl,rm);el.append(row);
+          cur=p||'';const r=await fetch('/api/list'+q(cur));const j=await r.json();
+          entries=j.ok?(j.entries||[]):[];renderCrumbs();updateCounts();render();
+        }
+        function renderCrumbs(){
+          const el=document.getElementById('crumbs');el.innerHTML='';
+          const b0=document.createElement('button');b0.className='crumb';b0.textContent='FMSP';b0.onclick=()=>load('');el.append(b0);
+          if(cur){let acc='';cur.split('/').forEach(part=>{acc=acc?acc+'/'+part:part;const sep=document.createElement('span');sep.textContent='›';sep.style.color='#8E8E93';const b=document.createElement('button');b.className='crumb';b.textContent=part;const target=acc;b.onclick=()=>load(target);el.append(sep,b);});}
+        }
+        function updateCounts(){
+          document.getElementById('c-all').textContent=entries.length;
+          document.getElementById('c-folders').textContent=entries.filter(e=>e.is_dir).length;
+          document.getElementById('c-images').textContent=entries.filter(e=>catOf(e)==='image').length;
+          document.getElementById('c-videos').textContent=entries.filter(e=>catOf(e)==='video').length;
+          document.getElementById('c-audio').textContent=entries.filter(e=>catOf(e)==='audio').length;
+          document.getElementById('c-docs').textContent=entries.filter(e=>catOf(e)==='doc').length;
+        }
+        function render(){
+          const vis=entries.filter(e=>{
+            if(flt==='folders'&&!e.is_dir)return false;
+            if(flt==='images'&&catOf(e)!=='image')return false;
+            if(flt==='videos'&&catOf(e)!=='video')return false;
+            if(flt==='audio'&&catOf(e)!=='audio')return false;
+            if(flt==='docs'&&catOf(e)!=='doc')return false;
+            if(search&&!e.name.toLowerCase().includes(search))return false;
+            return true;
           });
+          document.getElementById('stLeft').textContent=vis.length+' item(s) in /'+(cur||'FMSP');
+          const root=document.getElementById('content');root.innerHTML='';
+          if(!vis.length){root.innerHTML='<div style="padding:36px;text-align:center;color:#6E6E73">No files here yet — drag & drop or click Upload Files above.</div>';return;}
+          if(view==='grid'){
+            const g=document.createElement('div');g.className='grid';
+            vis.forEach(e=>{
+              const t=document.createElement('div');t.className='tile';
+              const m=document.createElement('div');m.className='tile-media';
+              if(catOf(e)==='image'){const im=document.createElement('img');im.src='/api/download'+q(e.path);im.loading='lazy';m.append(im);}else{m.textContent=iconOf(e);}
+              m.onclick=()=>e.is_dir?load(e.path):openFile(e);
+              const nm=document.createElement('div');nm.className='nm';nm.textContent=e.name;nm.onclick=()=>e.is_dir?load(e.path):openFile(e);
+              const sb=document.createElement('div');sb.className='sub';sb.textContent=e.is_dir?'Folder':fmtSize(e.size);
+              const acts=makeActs(e);t.append(m,nm,sb,acts);g.append(t);
+            });root.append(g);return;
+          }
+          const l=document.createElement('div');l.className='list';
+          vis.forEach(e=>{
+            const r=document.createElement('div');r.className='row';
+            const main=document.createElement('div');main.className='row-main';main.onclick=()=>e.is_dir?load(e.path):openFile(e);
+            if(catOf(e)==='image'){const im=document.createElement('img');im.className='thumb';im.src='/api/download'+q(e.path);im.loading='lazy';main.append(im);}
+            else{const ic=document.createElement('div');ic.className='ic';ic.textContent=iconOf(e);main.append(ic);}
+            const meta=document.createElement('div');meta.style.minWidth='0';
+            meta.innerHTML='<div class="nm"></div><div class="sub"></div>';
+            meta.querySelector('.nm').textContent=e.name;meta.querySelector('.sub').textContent=e.is_dir?'Folder':(e.ext?e.ext.toUpperCase()+' · ':'')+fmtSize(e.size);
+            main.append(meta);
+            const sz=document.createElement('div');sz.className='sub sz';sz.style.textAlign='right';sz.textContent=e.is_dir?'—':fmtSize(e.size);
+            r.append(main,sz,makeActs(e));l.append(r);
+          });root.append(l);
         }
-        function openFile(e){
-          const url='/api/download'+q(e.path);const p=document.getElementById('prev');p.style.display='block';
-          const ext=(e.ext||'').toLowerCase();
-          let inner='';
-          if(['png','jpg','jpeg','gif','webp','svg'].includes(ext)) inner='<img src="'+url+'">';
-          else if(['mp4','mov','webm','m4v'].includes(ext)) inner='<video controls playsinline webkit-playsinline src="'+url+'"></video>';
-          else if(['mp3','wav','m4a','aac','ogg'].includes(ext)) inner='<audio controls src="'+url+'"></audio>';
-          else if(ext==='pdf') inner='<iframe src="'+url+'"></iframe>';
-          else inner='<p><a class="btn" href="'+url+'" download>Download '+e.name+'</a></p>';
-          p.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center"><strong>'+e.name+'</strong><a class="btn sec" href="'+url+'" download>Download</a></div>'+inner;
+        function makeActs(e){
+          const a=document.createElement('div');a.className='acts';
+          const b1=document.createElement('button');b1.className='btn sec';b1.textContent=e.is_dir?'Open':'View';b1.onclick=()=>e.is_dir?load(e.path):openFile(e);
+          const b2=document.createElement('button');b2.className='btn sec';b2.textContent='Rename';b2.onclick=async()=>{const n=prompt('Rename to:',e.name);if(!n||n===e.name)return;await fetch('/api/rename'+q(e.path)+'&to='+encodeURIComponent(n),{method:'POST'});load(cur);};
+          const b3=document.createElement('button');b3.className='btn del';b3.textContent='Delete';b3.onclick=async()=>{if(!confirm('Delete '+e.name+'?'))return;await fetch('/api/delete'+q(e.path),{method:'POST'});load(cur);};
+          a.append(b1,b2,b3);return a;
         }
+        async function openFile(e){
+          const url='/api/download'+q(e.path);editPath='';
+          document.getElementById('mTitle').textContent=e.name;
+          document.getElementById('mDl').href=url;document.getElementById('mSave').style.display='none';
+          const body=document.getElementById('mBody');body.innerHTML='Loading…';
+          document.getElementById('modal').classList.add('on');
+          const c=catOf(e);
+          if(c==='image'){body.innerHTML='<img src="'+url+'">';}
+          else if(c==='video'){body.innerHTML='<video controls playsinline webkit-playsinline src="'+url+'"></video>';}
+          else if(c==='audio'){body.innerHTML='<audio controls src="'+url+'"></audio>';}
+          else if(e.ext==='pdf'){body.innerHTML='<iframe src="'+url+'"></iframe>';}
+          else if(c==='doc'){
+            const txt=await (await fetch(url)).text();editPath=e.path;
+            const ta=document.createElement('textarea');ta.id='mEdit';ta.value=txt;body.innerHTML='';body.append(ta);
+            document.getElementById('mSave').style.display='inline-flex';
+          } else {body.innerHTML='<p><a class="btn" href="'+url+'" download>Download '+e.name+'</a></p>';}
+        }
+        document.getElementById('mSave').onclick=async()=>{if(!editPath)return;const v=document.getElementById('mEdit').value;await fetch('/api/save'+q(editPath),{method:'POST',body:v});document.getElementById('stRight').textContent='Saved '+editPath;load(cur);};
+        document.getElementById('mClose').onclick=()=>document.getElementById('modal').classList.remove('on');
+        document.getElementById('modal').onclick=ev=>{if(ev.target.id==='modal')ev.target.classList.remove('on');};
+        document.querySelectorAll('.sitem').forEach(b=>b.onclick=()=>{document.querySelectorAll('.sitem').forEach(x=>x.classList.remove('on'));b.classList.add('on');flt=b.dataset.f;render();});
+        document.getElementById('q').oninput=ev=>{search=ev.target.value.trim().toLowerCase();render();};
+        document.getElementById('vList').onclick=()=>{view='list';vList.classList.add('on');vGrid.classList.remove('on');render();};
+        document.getElementById('vGrid').onclick=()=>{view='grid';vGrid.classList.add('on');vList.classList.remove('on');render();};
         document.getElementById('upBtn').onclick=()=>{if(!cur)return;const i=cur.lastIndexOf('/');load(i>0?cur.slice(0,i):'');};
-        document.getElementById('mkBtn').onclick=async()=>{const n=prompt('New folder name');if(!n)return;await fetch('/api/mkdir'+q(cur?cur+'/'+n:n),{method:'POST'});load(cur);};
-        document.getElementById('up').onchange=async ev=>{
-          for(const f of ev.target.files){await fetch('/upload/'+encodeURIComponent(f.name)+q(cur),{method:'POST',body:f});}
-          ev.target.value='';load(cur);
-        };
+        document.getElementById('refBtn').onclick=()=>load(cur);
+        document.getElementById('mkBtn').onclick=async()=>{const n=prompt('New folder name:');if(!n)return;await fetch('/api/mkdir'+q(cur?cur+'/'+n:n),{method:'POST'});load(cur);};
+        document.getElementById('nfBtn').onclick=async()=>{const n=prompt('New file name (e.g. notes.txt):');if(!n)return;await fetch('/api/newfile'+q(cur?cur+'/'+n:n),{method:'POST',body:''});load(cur);};
+        async function uploadFiles(files){
+          const st=document.getElementById('stRight');
+          for(let i=0;i<files.length;i++){const f=files[i];st.textContent='Uploading '+(i+1)+'/'+files.length+': '+f.name;await fetch('/upload/'+encodeURIComponent(f.name)+q(cur),{method:'POST',body:f});}
+          st.textContent='Uploaded '+files.length+' file(s)';load(cur);
+        }
+        document.getElementById('up').onchange=async ev=>{await uploadFiles(ev.target.files);ev.target.value='';};
+        const drop=document.getElementById('drop');
+        drop.ondragover=ev=>{ev.preventDefault();drop.classList.add('over');};
+        drop.ondragleave=()=>drop.classList.remove('over');
+        drop.ondrop=async ev=>{ev.preventDefault();drop.classList.remove('over');if(ev.dataTransfer.files.length)await uploadFiles(ev.dataTransfer.files);};
         load('');
         </script></body></html>
         """
