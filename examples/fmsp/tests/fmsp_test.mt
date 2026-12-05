@@ -259,8 +259,8 @@ fn main() -> int {
     state.drop("active_conn");
     let local_html = render.document(local_view.LocalView(), [], 0);
     check(
-        local_html.contains("My Files") and local_html.contains("Quick access") and local_html.contains("download.bin"),
-        "LocalView renders local listing"
+        local_html.contains("My Files") and local_html.contains("All Files") and local_html.contains("Recents") and local_html.contains("Favorites") and local_html.contains("download.bin"),
+        "LocalView renders Documents by Readdle sidebar and local listing"
     );
     check(
         local_html.contains("fmsp-workspace") and local_html.contains("fmsp-sidebar") and local_html.contains("fmsp-explorer") and local_html.contains("fmsp-breadcrumbs") and local_html.contains("fmsp-details-head"),
@@ -278,8 +278,8 @@ fn main() -> int {
     );
     state.set("local_view_mode", "details");
     check(
-        conn_html.contains("data-tap=\"conn_add_open\"") and conn_html.contains("data-input=\"conn_search_field\""),
-        "ConnectionsView renders functional add and search controls"
+        conn_html.contains("data-tap=\"conn_add_open\"") and conn_html.contains("data-input=\"conn_search_field\"") and conn_html.contains("Wi-Fi Transfer"),
+        "ConnectionsView renders Documents by Readdle connections & Wi-Fi Transfer controls"
     );
 
     // 7b. Windows Explorer helpers, breadcrumbs, sorting, epoch formatting & viewer routing
@@ -292,8 +292,51 @@ fn main() -> int {
     check(entry_model.format_epoch(1700000000) == "2023-11-14 22:13", "format_epoch formats UTC timestamp");
     check(entry_model.viewer_kind("notes.md") == "text", "viewer_kind classifies markdown as text");
     check(entry_model.viewer_kind("photo.PNG") == "image", "viewer_kind classifies png as image");
+    check(entry_model.viewer_kind("movie.mp4") == "video", "viewer_kind classifies mp4 as video");
+    check(entry_model.viewer_kind("song.mp3") == "audio", "viewer_kind classifies mp3 as audio");
     check(entry_model.viewer_kind("backup.zip") == "zip", "viewer_kind classifies zip as archive");
-    check(entry_model.viewer_kind("report.pdf") == "document", "viewer_kind classifies pdf as document");
+    check(entry_model.viewer_kind("report.pdf") == "pdf", "viewer_kind classifies pdf as pdf");
+    check(
+        entry_model.media_category("clip.webm", false) == "video" and entry_model.media_category("beat.flac", false) == "audio" and entry_model.media_category("pic.webp", false) == "image",
+        "media_category classifies video, audio, and image files"
+    );
+
+    // 7b2. Inline multimedia player rendering in LocalView (video, audio, image)
+    state.set("viewer_path", "C:/Media/clip.mp4");
+    state.set("viewer_kind", "video");
+    state.set("viewer_media_url", "http://127.0.0.1:18765/media?hex=61&token=t");
+    let vid_html = render.document(local_view.LocalView(), [], 0);
+    check(
+        vid_html.contains("<video") and vid_html.contains("controls") and vid_html.contains("http://127.0.0.1:18765/media?hex=61"),
+        "LocalView renders inline HTML5 video player with controls and media stream URL"
+    );
+    state.set("viewer_path", "C:/Media/song.mp3");
+    state.set("viewer_kind", "audio");
+    let aud_html = render.document(local_view.LocalView(), [], 0);
+    check(
+        aud_html.contains("<audio") and aud_html.contains("controls") and aud_html.contains("fmsp-audio-card") and aud_html.contains("fmsp-media-host"),
+        "LocalView renders inline HTML5 audio player card with controls and mount host"
+    );
+    state.set("viewer_path", "C:/Media/doc.pdf");
+    state.set("viewer_kind", "pdf");
+    let pdf_html = render.document(local_view.LocalView(), [], 0);
+    check(
+        pdf_html.contains("fmsp-media-host") and pdf_html.contains("doc.pdf"),
+        "LocalView renders inline PDF mount host for native Blob/stream viewer"
+    );
+    state.drop("viewer_path");
+    state.drop("viewer_kind");
+    state.drop("viewer_media_url");
+
+    // 7b3. Cached image thumbnails & binary base64 reader
+    let sample_png = "examples/LiveTV/assets/icon-192.png";
+    if file_exists(sample_png) {
+        let th = svc.read_thumb_data_url(sample_png);
+        check(th.starts_with("data:image/png;base64,"), "read_thumb_data_url returns valid PNG data URI");
+        let b64r = svc.read_file_base64(sample_png, 1048576);
+        check(errors.is_ok_result(b64r) and string(b64r["value"]).len() > 100, "read_file_base64 encodes binary files cleanly");
+    }
+    check(svc.read_thumb_data_url("examples/fmsp/assets/logo.svg") == "", "read_thumb_data_url safely skips SVG to avoid broken data:image/svg");
 
     let by_size = entry_model.sort_entries_by([
         entry_model.make_entry("big.txt", false, 5000, "/big.txt"),

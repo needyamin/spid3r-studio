@@ -1,9 +1,10 @@
 // workspace/fmsp/views/LocalView.mt
-// Clean 2-pane Documents & Windows-style File Manager:
-//   Left pane:  Simple "My Files" hub (Search, Quick Access, Places/Drives, Favorites, Recents, LAN Share)
-//   Right pane: Windows-style File & Folder Explorer (Breadcrumbs, Back/Forward/Up, Details/Grid view,
-//               Sorting, Clipboard, inline Document Viewer/Editor).
-// Collapses to a single column automatically on mobile/narrow viewports (< 860px).
+// Authentic "Documents by Readdle" 2-pane File Manager UI:
+//   Left rail:  Quiet Readdle sidebar (My Files, Recents, Favorites, Folders,
+//               Places & Drives, Connections, Wi-Fi Transfer).
+//   Right pane: Crisp white Documents sheet with Windows-style File & Folder view
+//               (Breadcrumbs, Back/Forward/Up, Search, Readdle segmented Grid/List
+//               toggle, Sort, Clipboard, and inline Document Viewer/Editor).
 
 import "studio/Components" as ui;
 import "studio/State" as state;
@@ -32,19 +33,49 @@ public fn LocalView() -> map {
 
     let folders_n = 0;
     let files_n = 0;
+    let images_n = 0;
+    let videos_n = 0;
+    let audio_n = 0;
+    let docs_n = 0;
     for e in entries {
-        if e["is_dir"] == true {
+        let is_d = e["is_dir"] == true;
+        if is_d {
             folders_n += 1;
         } else {
             files_n += 1;
+            let cat = entry_model.media_category(string(e["name"]), false);
+            if cat == "image" {
+                images_n += 1;
+            } elif cat == "video" {
+                videos_n += 1;
+            } elif cat == "audio" {
+                audio_n += 1;
+            } elif cat == "doc" {
+                docs_n += 1;
+            }
         }
     }
+
     let visible = [];
     for e in entries {
-        if filter == "folders" and e["is_dir"] != true {
+        let is_d = e["is_dir"] == true;
+        let cat = entry_model.media_category(string(e["name"]), is_d);
+        if filter == "folders" and not is_d {
             continue;
         }
-        if filter == "files" and e["is_dir"] == true {
+        if filter == "files" and is_d {
+            continue;
+        }
+        if filter == "images" and cat != "image" {
+            continue;
+        }
+        if filter == "videos" and cat != "video" {
+            continue;
+        }
+        if filter == "audio" and cat != "audio" {
+            continue;
+        }
+        if filter == "docs" and cat != "doc" {
             continue;
         }
         if query == "" or string(e["name"]).lower().contains(query) {
@@ -59,151 +90,164 @@ public fn LocalView() -> map {
         }
     }
 
+    let folder_title = entry_model.base_name(path);
+    if folder_title == "" {
+        folder_title = path;
+    }
+    if filter == "recents" {
+        folder_title = "Recents";
+    } elif filter == "favorites" {
+        folder_title = "Favorites";
+    } elif filter == "folders" {
+        folder_title = folder_title + " · Folders";
+    } elif filter == "images" {
+        folder_title = folder_title + " · Images";
+    } elif filter == "videos" {
+        folder_title = folder_title + " · Videos";
+    } elif filter == "audio" {
+        folder_title = folder_title + " · Audio";
+    } elif filter == "docs" {
+        folder_title = folder_title + " · Documents";
+    }
+
     // =========================================================================
-    // LEFT PANE: Simple "My Files" Hub
+    // LEFT SIDEBAR: Authentic Documents by Readdle Navigation Rail
     // =========================================================================
     let left_kids = [
-        ui.navbar("My Files", [
-            ui.iconbutton("📤", if share_link != "" {
-                "share_stop" } else {
-                "share_start"
-            }, "primary", {
-                "aria_label": if share_link != "" {
-                    "Stop sharing" } else {
-                    "Start sharing"
-                }
+        ui.row([
+            ui.node("span", {
+                "cls": "fmsp-brand-icon", "role": "img", "aria_label": "Documents"
+            }, [ui.text("📁", "body")]),
+            ui.column([
+                ui.node("text", {
+                    "text": "My Files", "cls": "fmsp-brand-title"
+                }, []),
+                ui.node("text", {
+                    "text": "FMSP Documents", "cls": "fmsp-brand-sub"
+                }, []),
+            ], {
+                "gap": 0
             }),
-        ]),
-        search_row("Search files or folders", "local_search_field", query),
+        ], {
+            "cls": "fmsp-brand-bar", "gap": 10
+        }),
     ];
 
-    left_kids.push(section_head("Quick access", ""));
-    let ftp_status = if has_remote {
-        "Connected" } else {
-        "Not connected"
-    };
-    let share_status = if share_link != "" {
-        "Active" } else {
-        "Off"
-    };
-    let cats = [
-        quick_card("🗄", "Files", string(files_n) + " files", "local_filter", "all"),
-        quick_card("📁", "Folders", string(folders_n) + " folders", "local_filter", "folders"),
-        quick_card("📤", "Share", share_status, if share_link != "" {
-            "share_stop" } else {
-            "share_start"
-        }, ""),
-        quick_card("🌐", "FTP", ftp_status, "go_ftp", ""),
+    // Group 1: MY FILES + MULTIMEDIA FILTERS
+    let my_items = [
+        side_head("My Files"),
+        side_item("🗂", "All Files", string(entries.len()), "local_filter", "all", filter == "all"),
+        side_item("🕒", "Recents", string(recents.len()), "local_filter", "recents", filter == "recents"),
+        side_item("⭐", "Favorites", string(favorites.len()), "local_filter", "favorites", filter == "favorites"),
+        side_item("📁", "Folders", string(folders_n), "local_filter", "folders", filter == "folders"),
+        side_item("🖼", "Images", string(images_n), "local_filter", "images", filter == "images"),
+        side_item("🎬", "Videos", string(videos_n), "local_filter", "videos", filter == "videos"),
+        side_item("🎵", "Audio", string(audio_n), "local_filter", "audio", filter == "audio"),
+        side_item("📄", "Documents", string(docs_n), "local_filter", "docs", filter == "docs"),
     ];
-    left_kids.push(ui.grid(cats, 2, 10, {
-        "cls": "fmsp-grid"
+    left_kids.push(ui.column(my_items, {
+        "cls": "fmsp-side-group", "gap": 2
     }));
 
+    // Group 2: PLACES & DRIVES
     if places.len() > 0 {
-        left_kids.push(section_head("Places & Drives", ""));
-        let place_rows = [];
+        let pl_items = [side_head("Places & Drives")];
         for pl in places {
             let ppath = entry_model.normalize_path(string(pl["path"]));
-            let active_cls = if ppath == path {
-                "fmsp-place-row fmsp-place-active" } else {
-                "fmsp-place-row"
-            };
-            place_rows.push(ui.row([
-                ui.text(string(pl["icon"]), "body"),
-                ui.node("text", {
-                    "text": string(pl["label"]), "cls": "fmsp-place-label"
-                }, []),
-            ], {
-                "cls": active_cls,
-                "gap": 10,
-                "onTap": "local_goto",
-                "arg": ppath,
-                "role": "button",
-                "tabindex": "0",
-                "aria_label": "Open " + string(pl["label"])
-            }));
+            let is_cur = (filter == "all" or filter == "folders" or filter == "files") and ppath == path;
+            pl_items.push(side_item(string(pl["icon"]), string(pl["label"]), "", "local_goto", ppath, is_cur));
         }
-        left_kids.push(ui.card(place_rows, {
-            "padding": 8
+        left_kids.push(ui.column(pl_items, {
+            "cls": "fmsp-side-group", "gap": 2
         }));
     }
 
-    if favorites.len() > 0 {
-        left_kids.push(section_head("Favorites", string(favorites.len())));
-        let fav_rows = [];
-        for fav in favorites {
-            let fp = entry_model.normalize_path(string(fav));
-            let flbl = entry_model.base_name(fp);
-            if flbl == "" {
-                flbl = fp;
-            }
-            let active_cls = if fp == path {
-                "fmsp-place-row fmsp-place-active" } else {
-                "fmsp-place-row"
-            };
-            fav_rows.push(ui.row([
-                ui.text("★", "body"),
-                ui.node("text", {
-                    "text": flbl, "cls": "fmsp-place-label"
-                }, []),
-            ], {
-                "cls": active_cls,
-                "gap": 10,
-                "onTap": "local_goto",
-                "arg": fp,
-                "role": "button",
-                "tabindex": "0",
-                "aria_label": "Open favorite " + flbl
-            }));
-        }
-        left_kids.push(ui.card(fav_rows, {
-            "padding": 8
-        }));
-    }
-
-    if recents.len() > 0 {
-        left_kids.push(section_head("Recent documents", string(recents.len())));
-        let rec_rows = [];
-        for rp in recents {
-            let rs = string(rp);
-            let rname = entry_model.base_name(rs);
-            let rk = entry_model.kind_of(rname, false);
-            rec_rows.push(ui.row([
-                ui.text(string(rk["glyph"]), "body"),
-                ui.node("text", {
-                    "text": rname, "cls": "fmsp-place-label"
-                }, []),
-            ], {
-                "cls": "fmsp-place-row",
-                "gap": 10,
-                "onTap": "recent_open",
-                "arg": rs,
-                "role": "button",
-                "tabindex": "0",
-                "aria_label": "Open recent " + rname
-            }));
-        }
-        left_kids.push(ui.card(rec_rows, {
-            "padding": 8
-        }));
-    }
+    // Group 3: CLOUD & NETWORK (no Browser tab — Connections + Wi-Fi Transfer only)
+    let net_items = [
+        side_head("Cloud & Network"),
+        side_item("☁️", "Connections", if has_remote {
+            "On" } else {
+            ""
+        }, "go_services", "", false),
+        side_item("📶", "Wi-Fi Transfer", if share_link != "" {
+            "Live" } else {
+            ""
+        }, if share_link != "" {
+            "share_stop" } else {
+            "share_start"
+        }, "", share_link != ""),
+    ];
+    left_kids.push(ui.column(net_items, {
+        "cls": "fmsp-side-group", "gap": 2
+    }));
 
     if share_link != "" {
         left_kids.push(
-            ui.card([ui.text("Wi-Fi Share Active", "title"), ui.text(share_link, "mono"), ui.row([ui.button("Open", "share_open", "primary"), ui.button("Copy", "share_copy", "secondary"), ui.button("Stop", "share_stop", "danger")], {
-                "gap": 6
-            })], {
-                "padding": 12
+            ui.card([
+                ui.text("Wi-Fi Transfer Active", "title"),
+                ui.text(share_link, "mono"),
+                ui.row([
+                    ui.button("Open", "share_open", "primary"),
+                    ui.button("Copy", "share_copy", "secondary"),
+                    ui.button("Stop", "share_stop", "danger"),
+                ], {
+                    "gap": 6
+                }),
+            ], {
+                "padding": 10
             })
         );
     }
 
     // =========================================================================
-    // RIGHT PANE: Windows-Style File & Folder Explorer View
+    // RIGHT PANE: Crisp Documents by Readdle Sheet + Windows File/Folder View
     // =========================================================================
     let right_kids = [];
 
-    // 1. Navigation & Breadcrumb Address Bar
+    // 1. Top Header: Navigation + Title + Search + Actions
+    right_kids.push(ui.row([
+        ui.row([
+            ui.iconbutton("←", "local_back", "surface", {
+                "aria_label": "Back"
+            }),
+            ui.iconbutton("→", "local_forward", "surface", {
+                "aria_label": "Forward"
+            }),
+            ui.iconbutton("⬆", "local_up", "surface", {
+                "aria_label": "Up one folder"
+            }),
+            ui.node("text", {
+                "text": folder_title, "cls": "fmsp-exp-title"
+            }, []),
+        ], {
+            "gap": 8
+        }),
+        ui.row([
+            search_row("Search", "local_search_field", query),
+            ui.iconbutton("🔄", "local_refresh", "surface", {
+                "aria_label": "Refresh folder"
+            }),
+            ui.iconbutton(if is_fav {
+                "★" } else {
+                "☆"
+            }, "local_fav_toggle", if is_fav {
+                "primary" } else {
+                "surface"
+            }, {
+                "arg": path,
+                "aria_label": if is_fav {
+                    "Remove from favorites" } else {
+                    "Add to favorites"
+                }
+            }),
+        ], {
+            "gap": 6
+        }),
+    ], {
+        "cls": "fmsp-exp-top", "gap": 10
+    }));
+
+    // 2. Clickable Windows-Style Breadcrumbs
     let crumbs = entry_model.breadcrumbs_of(path);
     let crumb_nodes = [];
     let ci = 0;
@@ -220,41 +264,11 @@ public fn LocalView() -> map {
         }));
         ci += 1;
     }
-
-    right_kids.push(ui.row([
-        ui.iconbutton("←", "local_back", "surface", {
-            "aria_label": "Back"
-        }),
-        ui.iconbutton("→", "local_forward", "surface", {
-            "aria_label": "Forward"
-        }),
-        ui.iconbutton("⬆", "local_up", "surface", {
-            "aria_label": "Up one folder"
-        }),
-        ui.iconbutton("🔄", "local_refresh", "surface", {
-            "aria_label": "Refresh folder"
-        }),
-        ui.row(crumb_nodes, {
-            "cls": "fmsp-breadcrumbs", "gap": 2
-        }),
-        ui.iconbutton(if is_fav {
-            "★" } else {
-            "☆"
-        }, "local_fav_toggle", if is_fav {
-            "primary" } else {
-            "surface"
-        }, {
-            "arg": path,
-            "aria_label": if is_fav {
-                "Remove folder from favorites" } else {
-                "Add folder to favorites"
-            }
-        }),
-    ], {
-        "cls": "fmsp-nav-strip", "gap": 6
+    right_kids.push(ui.row(crumb_nodes, {
+        "cls": "fmsp-breadcrumbs", "gap": 2
     }));
 
-    // 2. Action & Sort / View Toolbar
+    // 3. Readdle Toolbar: + New · Paste · Sort · Segmented Grid/List Switcher
     let tool_left = [
         ui.button("+ New", "quick_open", "primary", {
             "cls": "fmsp-pill fmsp-pill-active",
@@ -263,20 +277,13 @@ public fn LocalView() -> map {
     ];
     if clip_path != "" {
         let paste_lbl = if clip_mode == "cut" {
-            "📋 Move here: " + entry_model.base_name(clip_path)
+            "Move here: " + entry_model.base_name(clip_path)
         } else {
-            "📋 Paste: " + entry_model.base_name(clip_path)
+            "Paste: " + entry_model.base_name(clip_path)
         };
         tool_left.push(ui.button(paste_lbl, "local_paste", "secondary", {
-            "cls": "fmsp-pill",
+            "cls": "fmsp-pill fmsp-pill-active",
             "aria_label": "Paste from clipboard"
-        }));
-    }
-    if filter != "all" {
-        tool_left.push(ui.button("Filter: " + filter + " ×", "local_filter", "secondary", {
-            "arg": "all",
-            "cls": "fmsp-pill",
-            "aria_label": "Clear filter"
         }));
     }
 
@@ -284,27 +291,33 @@ public fn LocalView() -> map {
         " ↑" } else {
         " ↓"
     };
-    let tool_right = [
-        sort_pill("Name", "name", sort_key, arrow),
-        sort_pill("Type", "type", sort_key, arrow),
-        sort_pill("Size", "size", sort_key, arrow),
-        sort_pill("Date", "mtime", sort_key, arrow),
-        ui.button("☰ Details", "local_view_mode", "ghost", {
+    let view_seg = ui.row([
+        ui.button("☰ List", "local_view_mode", "ghost", {
             "arg": "details",
             "cls": if view_mode == "details" {
-                "fmsp-pill fmsp-pill-active" } else {
-                "fmsp-pill"
+                "fmsp-seg-item fmsp-seg-active" } else {
+                "fmsp-seg-item"
             },
             "aria_label": "Details list view"
         }),
-        ui.button("⊞ Icons", "local_view_mode", "ghost", {
+        ui.button("⊞ Grid", "local_view_mode", "ghost", {
             "arg": "grid",
             "cls": if view_mode == "grid" {
-                "fmsp-pill fmsp-pill-active" } else {
-                "fmsp-pill"
+                "fmsp-seg-item fmsp-seg-active" } else {
+                "fmsp-seg-item"
             },
-            "aria_label": "Large icons grid view"
+            "aria_label": "Icons grid view"
         }),
+    ], {
+        "cls": "fmsp-seg", "gap": 2
+    });
+
+    let tool_right = [
+        sort_pill("Name", "name", sort_key, arrow),
+        sort_pill("Kind", "type", sort_key, arrow),
+        sort_pill("Size", "size", sort_key, arrow),
+        sort_pill("Date", "mtime", sort_key, arrow),
+        view_seg,
     ];
 
     right_kids.push(ui.row([
@@ -312,117 +325,148 @@ public fn LocalView() -> map {
             "cls": "fmsp-toolbar-group", "gap": 6
         }),
         ui.row(tool_right, {
-            "cls": "fmsp-toolbar-group", "gap": 4
+            "cls": "fmsp-toolbar-group", "gap": 6
         }),
     ], {
         "cls": "fmsp-toolbar", "gap": 8
     }));
 
-    // 3. Inline Document Viewer / Editor Panel (when a file is open)
+    // 4. Inline Document Viewer / Editor (when a document is open)
     let viewer_panel = build_viewer_panel();
     if viewer_panel != null {
         right_kids.push(viewer_panel);
     }
 
-    // 4. Loading / Error / Empty States
-    if loading {
-        right_kids.push(ui.spinner(24, "Reading " + path));
-    }
-
-    if not loading and state.get_or("local_error", "") != "" {
-        right_kids.push(
-            ui.card_text("Cannot read folder", string(state.get_or("local_error", "")))
-        );
-        right_kids.push(ui.button("Retry", "local_refresh", "secondary"));
-    }
-
-    if not loading and ok_state and visible.len() == 0 {
-        if query != "" {
-            right_kids.push(ui.empty("🔍", "No matches", "Nothing matches \"" + query + "\"."));
-        } elif filter == "folders" {
-            right_kids.push(ui.empty("📁", "No folders", "This folder has no subfolders."));
-        } elif filter == "files" {
-            right_kids.push(ui.empty("📄", "No files", "This folder has no files."));
+    // 5. Special Sidebar Views: Recents or Favorites
+    if filter == "recents" {
+        if recents.len() == 0 {
+            right_kids.push(ui.empty("🕒", "No recent documents", "Files you open or edit will appear here for quick access."));
         } else {
-            right_kids.push(
-                ui.empty(
-                    "📂",
-                    "This folder is empty",
-                    "Create a folder or document, drag files here, or upload via Wi-Fi Share."
-                )
-            );
-        }
-    }
-
-    // 5. Windows-Style File & Folder Listing
-    if not loading and ok_state and visible.len() > 0 {
-        if view_mode == "grid" {
-            let tiles = [];
-            for e in visible {
-                tiles.push(row_comp.WinGridTile(e, build_entry_actions(e, has_remote, true), "local_open"));
+            let rrows = [];
+            for rp in recents {
+                let rs = string(rp);
+                let rname = entry_model.base_name(rs);
+                let re = entry_model.make_entry(rname, false, 0, rs, 0);
+                rrows.push(row_comp.FileRow(re, [], "recent_open"));
             }
-            right_kids.push(ui.node("column", {
-                "cls": "fmsp-win-grid"
-            }, tiles));
-        } else {
-            // Windows Explorer Details column headers
-            right_kids.push(ui.row([
-                ui.node("text", {
-                    "text": "Name" + if sort_key == "name" {
-                        arrow } else {
-                        ""
-                    }, "cls": "fmsp-win-head-col"
-                }, []),
-                ui.node("text", {
-                    "text": "Type" + if sort_key == "type" {
-                        arrow } else {
-                        ""
-                    }, "cls": "fmsp-win-head-col"
-                }, []),
-                ui.node("text", {
-                    "text": "Size" + if sort_key == "size" {
-                        arrow } else {
-                        ""
-                    }, "cls": "fmsp-win-head-col"
-                }, []),
-                ui.node("text", {
-                    "text": "Date modified" + if sort_key == "mtime" {
-                        arrow } else {
-                        ""
-                    }, "cls": "fmsp-win-head-col"
-                }, []),
-                ui.node("text", {
-                    "text": "Actions", "cls": "fmsp-win-head-col"
-                }, []),
-            ], {
-                "cls": "fmsp-details-head", "gap": 8
-            }));
-            let rows = [];
-            for e in visible {
-                rows.push(row_comp.WinDetailsRow(e, build_entry_actions(e, has_remote, false), "local_open"));
-            }
-            right_kids.push(ui.column(rows, {
+            right_kids.push(ui.column(rrows, {
                 "cls": "fmsp-win-list", "gap": 2
             }));
         }
+    } elif filter == "favorites" {
+        if favorites.len() == 0 {
+            right_kids.push(ui.empty("⭐", "No favorites yet", "Tap the star button in any folder to pin it here."));
+        } else {
+            let frows = [];
+            for fav in favorites {
+                let fp = entry_model.normalize_path(string(fav));
+                let flbl = entry_model.base_name(fp);
+                if flbl == "" {
+                    flbl = fp;
+                }
+                let fe = entry_model.make_entry(flbl, true, 0, fp, 0);
+                frows.push(row_comp.FileRow(fe, [{
+                    "icon": "★", "event": "local_fav_toggle", "arg": fp, "variant": "ghost", "label": "Unstar"
+                }], "local_goto"));
+            }
+            right_kids.push(ui.column(frows, {
+                "cls": "fmsp-win-list", "gap": 2
+            }));
+        }
+    } else {
+        // 6. Standard Windows-Style File & Folder View
+        if loading {
+            right_kids.push(ui.spinner(24, "Reading " + path));
+        }
+
+        if not loading and state.get_or("local_error", "") != "" {
+            right_kids.push(ui.card_text("Cannot read folder", string(state.get_or("local_error", ""))));
+            right_kids.push(ui.button("Retry", "local_refresh", "secondary"));
+        }
+
+        if not loading and ok_state and visible.len() == 0 {
+            if query != "" {
+                right_kids.push(ui.empty("🔍", "No matches", "Nothing matches \"" + query + "\"."));
+            } elif filter != "all" {
+                right_kids.push(ui.empty("📂", "No " + filter + " in this folder", "Try another folder or switch back to All Files."));
+                right_kids.push(ui.button("Show All Files", "local_filter", "secondary", {
+                    "arg": "all"
+                }));
+            } else {
+                right_kids.push(ui.empty("📂", "This folder is empty", "Tap + to create a folder or document, or drag files here."));
+            }
+        }
+
+        if not loading and ok_state and visible.len() > 0 {
+            if view_mode == "grid" {
+                let tiles = [];
+                for e in visible {
+                    let turl = thumb_for(e);
+                    tiles.push(row_comp.WinGridTile(e, build_entry_actions(e, has_remote, true), "local_open", turl));
+                }
+                right_kids.push(ui.node("column", {
+                    "cls": "fmsp-win-grid"
+                }, tiles));
+            } else {
+                right_kids.push(ui.row([
+                    ui.node("text", {
+                        "text": "Name" + if sort_key == "name" {
+                            arrow } else {
+                            ""
+                        }, "cls": "fmsp-win-head-col"
+                    }, []),
+                    ui.node("text", {
+                        "text": "Kind" + if sort_key == "type" {
+                            arrow } else {
+                            ""
+                        }, "cls": "fmsp-win-head-col"
+                    }, []),
+                    ui.node("text", {
+                        "text": "Size" + if sort_key == "size" {
+                            arrow } else {
+                            ""
+                        }, "cls": "fmsp-win-head-col"
+                    }, []),
+                    ui.node("text", {
+                        "text": "Date Modified" + if sort_key == "mtime" {
+                            arrow } else {
+                            ""
+                        }, "cls": "fmsp-win-head-col"
+                    }, []),
+                    ui.node("text", {
+                        "text": "Actions", "cls": "fmsp-win-head-col"
+                    }, []),
+                ], {
+                    "cls": "fmsp-details-head", "gap": 8
+                }));
+                let rows = [];
+                for e in visible {
+                    let turl = thumb_for(e);
+                    rows.push(row_comp.WinDetailsRow(e, build_entry_actions(e, has_remote, false), "local_open", turl));
+                }
+                right_kids.push(ui.column(rows, {
+                    "cls": "fmsp-win-list", "gap": 0
+                }));
+            }
+        }
     }
 
-    // 6. Windows-Style Status Bar
+    // 7. Quiet Status Footer
     right_kids.push(ui.row([
-        ui.text(string(visible.len()) + " items (" + string(folders_n) + " folders, " + string(files_n) + " files)", "caption"),
+        ui.text(string(visible.len()) + " items · " + string(folders_n) + " folders, " + string(files_n) + " files", "caption"),
         ui.text(path, "mono"),
     ], {
         "cls": "fmsp-statusbar", "gap": 8
     }));
 
     // =========================================================================
-    // COMBINE 2-PANE WORKSPACE + MODALS
+    // COMBINE 2-PANE WORKSPACE + FLOATING + BUTTON + MODALS
     // =========================================================================
     let workspace = ui.node("column", {
         "cls": "fmsp-workspace"
     }, [
         ui.column(left_kids, {
-            "cls": "fmsp-sidebar", "gap": 14
+            "cls": "fmsp-sidebar", "gap": 10
         }),
         ui.column(right_kids, {
             "cls": "fmsp-explorer", "gap": 12
@@ -438,11 +482,11 @@ public fn LocalView() -> map {
 
     if state.get_or("quick_open", false) == true {
         page_kids.push(
-            ui.sheet([ui.text("Create", "title"), ui.text("Add an item in " + path, "muted"), ui.input("Name", "quick_name_field", string(state.get_or("quick_name", "")), "text", {
+            ui.sheet([ui.text("Create New", "title"), ui.text("Add to " + path, "muted"), ui.input("Name", "quick_name_field", string(state.get_or("quick_name", "")), "text", {
                 "id": "quick-name-input"
-            }), ui.button("New folder", "quick_exec", "primary", {
+            }), ui.button("New Folder", "quick_exec", "primary", {
                 "arg": "folder"
-            }), ui.button("New document (.txt / .md)", "quick_exec", "secondary", {
+            }), ui.button("New Document", "quick_exec", "secondary", {
                 "arg": "file"
             }), ui.button("Cancel", "quick_close", "ghost")], {
                 "onDismiss": "quick_close"
@@ -475,14 +519,14 @@ public fn LocalView() -> map {
     if props_item.len() > 0 {
         page_kids.push(ui.dialog(
             string(props_item["glyph"]) + " " + string(props_item["name"]),
-            "Type: " + string(props_item["type"]) + " · Size: " + string(props_item["size_label"]) + " · Modified: " + string(props_item["modified_label"]),
+            "Kind: " + string(props_item["type"]) + " · Size: " + string(props_item["size_label"]) + " · Modified: " + string(props_item["modified_label"]),
             [
                 ui.text(string(props_item["path"]), "mono"),
                 ui.row([
-                    ui.button("Open with System App", "local_open_system", "primary", {
+                    ui.button("Open Externally", "local_open_system", "primary", {
                         "arg": string(props_item["path"])
                     }),
-                    ui.button("Close", "local_props_close", "secondary"),
+                    ui.button("Done", "local_props_close", "secondary"),
                 ], {
                     "gap": 8
                 }),
@@ -505,6 +549,41 @@ public fn LocalView() -> map {
     return ui.page(page_kids);
 }
 
+fn side_head(t: string) -> map {
+    return ui.node("text", {
+        "text": t, "cls": "fmsp-side-head"
+    }, []);
+}
+
+fn side_item(icon: string, label: string, count: string, event: string, arg: string, active: bool) -> map {
+    let kids = [
+        ui.text(icon, "body"),
+        ui.node("text", {
+            "text": label, "cls": "fmsp-place-label"
+        }, []),
+    ];
+    if count != "" {
+        kids.push(ui.node("text", {
+            "text": count, "cls": "fmsp-place-count"
+        }, []));
+    }
+    let props = {
+        "cls": if active {
+            "fmsp-place-row fmsp-place-active" } else {
+            "fmsp-place-row"
+        },
+        "gap": 10,
+        "onTap": event,
+        "role": "button",
+        "tabindex": "0",
+        "aria_label": label
+    };
+    if arg != "" {
+        props["arg"] = arg;
+    }
+    return ui.row(kids, props);
+}
+
 fn build_entry_actions(e: map, has_remote: bool, compact: bool) -> list {
     let ep = string(e["path"]);
     let is_d = e["is_dir"] == true;
@@ -517,22 +596,22 @@ fn build_entry_actions(e: map, has_remote: bool, compact: bool) -> list {
     }
     if not compact {
         acts.push({
-            "icon": "📋", "event": "local_copy_clip", "arg": ep, "variant": "ghost", "label": "Copy"
+            "icon": "📋", "event": "local_copy_clip", "arg": ep, "variant": "ghost", "label": "Copy", "cls": "fmsp-act-desktop"
         });
         acts.push({
-            "icon": "✂️", "event": "local_cut_clip", "arg": ep, "variant": "ghost", "label": "Cut"
+            "icon": "✂️", "event": "local_cut_clip", "arg": ep, "variant": "ghost", "label": "Cut", "cls": "fmsp-act-desktop"
         });
         if not is_d and name.ends_with(".zip") {
             acts.push({
-                "icon": "📦", "event": "local_unzip", "arg": ep, "variant": "ghost", "label": "Extract zip"
+                "icon": "📦", "event": "local_unzip", "arg": ep, "variant": "ghost", "label": "Extract zip", "cls": "fmsp-act-desktop"
             });
         } else if not is_d {
             acts.push({
-                "icon": "🗜", "event": "local_zip", "arg": ep, "variant": "ghost", "label": "Compress to zip"
+                "icon": "🗜", "event": "local_zip", "arg": ep, "variant": "ghost", "label": "Compress to zip", "cls": "fmsp-act-desktop"
             });
         }
         acts.push({
-            "icon": "ℹ️", "event": "local_props_open", "arg": ep, "variant": "ghost", "label": "Properties"
+            "icon": "ℹ️", "event": "local_props_open", "arg": ep, "variant": "ghost", "label": "Info", "cls": "fmsp-act-desktop"
         });
     }
     acts.push({
@@ -560,7 +639,7 @@ fn build_viewer_panel() -> any {
         ui.button("Open Externally", "local_open_system", "secondary", {
             "arg": vpath, "cls": "fmsp-pill"
         }),
-        ui.button("Close", "viewer_close", "ghost", {
+        ui.button("Done", "viewer_close", "ghost", {
             "cls": "fmsp-pill"
         }),
     ];
@@ -598,7 +677,7 @@ fn build_viewer_panel() -> any {
                 "text": txt, "cls": "fmsp-viewer-pre"
             }, []));
             kids.push(ui.row([
-                ui.button("Edit Document", "viewer_toggle_mode", "primary"),
+                ui.button("Edit", "viewer_toggle_mode", "primary"),
             ], {
                 "gap": 8
             }));
@@ -612,7 +691,7 @@ fn build_viewer_panel() -> any {
                         "Save *" } else {
                         "Save"
                     }, "editor_save", "primary"),
-                    ui.button("Read-Only View", "viewer_toggle_mode", "secondary"),
+                    ui.button("Preview", "viewer_toggle_mode", "secondary"),
                     ui.button("Close", "editor_close", "ghost"),
                 ], {
                     "gap": 8
@@ -626,6 +705,55 @@ fn build_viewer_panel() -> any {
                 "cls": "fmsp-viewer-img", "alt": vname
             }));
         }
+    } else if vkind == "video" {
+        let murl = string(state.get_or("viewer_media_url", ""));
+        let fallback_kids = [];
+        if murl != "" {
+            fallback_kids.push(ui.html(
+                "<video class=\"fmsp-viewer-video\" controls playsinline preload=\"metadata\" src=\"" + murl + "\"></video>"
+            ));
+        } else {
+            fallback_kids.push(ui.text("Loading video player…", "muted"));
+        }
+        kids.push(ui.column(fallback_kids, {
+            "id": "fmsp-media-host", "cls": "fmsp-media-host", "gap": 8
+        }));
+    } else if vkind == "audio" {
+        let murl = string(state.get_or("viewer_media_url", ""));
+        let audio_host_kids = [];
+        if murl != "" {
+            audio_host_kids.push(ui.html(
+                "<audio class=\"fmsp-viewer-audio\" controls preload=\"metadata\" src=\"" + murl + "\"></audio>"
+            ));
+        } else {
+            audio_host_kids.push(ui.text("Loading audio player…", "muted"));
+        }
+        kids.push(ui.card([
+            ui.row([
+                ui.node("span", {
+                    "cls": "fmsp-icon-tile fmsp-media", "role": "img", "aria_label": "Audio"
+                }, [ui.text("🎵", "body")]),
+                ui.column([
+                    ui.text(vname, "title"),
+                    ui.text(meta, "caption"),
+                ], {
+                    "gap": 2
+                }),
+            ], {
+                "gap": 12
+            }),
+            ui.column(audio_host_kids, {
+                "id": "fmsp-media-host", "cls": "fmsp-media-host", "gap": 6
+            }),
+        ], {
+            "cls": "fmsp-audio-card", "padding": 14
+        }));
+    } else if vkind == "pdf" {
+        kids.push(ui.column([
+            ui.text("Loading PDF document…", "muted"),
+        ], {
+            "id": "fmsp-media-host", "cls": "fmsp-media-host", "gap": 8
+        }));
     } else if vkind == "zip" {
         let zentries = state.get_list("viewer_zip_entries");
         kids.push(ui.text(string(zentries.len()) + " item(s) inside archive:", "caption"));
@@ -644,7 +772,7 @@ fn build_viewer_panel() -> any {
             "gap": 8
         }));
     } else {
-        kids.push(ui.text("Use \"Open Externally\" to open this document in your default desktop app.", "muted"));
+        kids.push(ui.text("Tap \"Open Externally\" to view this document in your system app.", "muted"));
         kids.push(ui.text(vpath, "mono"));
     }
 
@@ -668,51 +796,18 @@ fn sort_pill(label: string, key: string, active_key: string, arrow: string) -> m
     });
 }
 
-fn styled_text(t: string, cls: string) -> map {
-    return ui.node("text", {
-        "text": t, "cls": cls
-    }, []);
+fn thumb_for(e: map) -> string {
+    if e.has("thumb_src") {
+        return string(e["thumb_src"]);
+    }
+    return "";
 }
 
 fn search_row(placeholder: string, event: string, value: string) -> map {
-    return ui.row([ui.text("🔍", "body"), ui.input(placeholder, event, value, "search", {
+    return ui.row([ui.text("🔍", "caption"), ui.input(placeholder, event, value, "search", {
         "aria_label": placeholder
     })], {
         "cls": "fmsp-search",
-        "gap": 8
+        "gap": 6
     });
-}
-
-fn section_head(title: string, count: string) -> map {
-    let kids = [styled_text(title, "fmsp-section-title")];
-    if count != "" {
-        kids.push(styled_text(count, "fmsp-section-meta"));
-    }
-    return ui.row(kids, {
-        "cls": "fmsp-section-head",
-        "gap": 8
-    });
-}
-
-fn quick_card(icon: string, title: string, status: string, event: string, arg: string) -> map {
-    let props = {
-        "padding": 10,
-        "onTap": event,
-        "cls": "fmsp-card-interactive",
-        "aria_label": title + ", " + status,
-        "role": "button",
-        "tabindex": "0"
-    };
-    if arg != "" {
-        props["arg"] = arg;
-    }
-    return ui.card([ui.row([ui.node("span", {
-        "cls": "fmsp-icon-tile",
-        "role": "img",
-        "aria_label": title
-    }, [ui.text(icon, "body")]), ui.column([ui.text(title, "title"), ui.text(status, "caption")], {
-        "gap": 0
-    })], {
-        "gap": 10
-    })], props);
 }

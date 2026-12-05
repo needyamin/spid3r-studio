@@ -38,9 +38,9 @@ public fn kind_of(name: string, is_dir_v: bool) -> map {
     let docs = [".doc", ".docx", ".odt", ".rtf", ".pages"];
     let sheets = [".xls", ".xlsx", ".ods", ".csv", ".tsv", ".numbers"];
     let slides = [".ppt", ".pptx", ".odp", ".key"];
-    let images = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".heic", ".ico"];
-    let videos = [".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v"];
-    let audios = [".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac"];
+    let images = [".png", ".jpg", ".jpeg", ".jfif", ".gif", ".webp", ".svg", ".bmp", ".heic", ".ico", ".avif"];
+    let videos = [".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".ogv", ".3gp"];
+    let audios = [".mp3", ".wav", ".flac", ".ogg", ".oga", ".m4a", ".aac", ".opus", ".wma"];
     let archives = [".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".iso"];
     let code = [".mt", ".matrix", ".js", ".ts", ".py", ".json", ".html", ".css", ".c", ".cpp", ".h", ".rs", ".go", ".sh", ".bat", ".ps1", ".toml", ".yml", ".yaml", ".xml", ".sql"];
     let texts = [".txt", ".md", ".log", ".srt", ".ini", ".cfg", ".env"];
@@ -504,21 +504,51 @@ public fn format_epoch(secs: int) -> string {
     return string(y) + "-" + pad2(m) + "-" + pad2(d) + " " + pad2(hh) + ":" + pad2(mm);
 }
 
-/// Classify how FMSP should open a file ("text" | "image" | "zip" | "document").
+/// Classify how FMSP should open a file ("text" | "image" | "video" | "audio" | "pdf" | "zip" | "document").
 public fn viewer_kind(name: string) -> string {
     let low = string(name).lower();
     let text_exts = [".txt", ".md", ".log", ".srt", ".ini", ".cfg", ".env", ".csv", ".tsv", ".mt", ".matrix", ".js", ".ts", ".py", ".json", ".html", ".htm", ".css", ".c", ".cpp", ".h", ".rs", ".go", ".sh", ".bat", ".ps1", ".toml", ".yml", ".yaml", ".xml", ".sql"];
     if ends_any(low, text_exts) {
         return "text";
     }
-    let img_exts = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico"];
+    let img_exts = [".png", ".jpg", ".jpeg", ".jfif", ".gif", ".webp", ".svg", ".bmp", ".ico", ".avif"];
     if ends_any(low, img_exts) {
         return "image";
+    }
+    let vid_exts = [".mp4", ".m4v", ".webm", ".mov", ".ogv", ".mkv", ".avi", ".3gp"];
+    if ends_any(low, vid_exts) {
+        return "video";
+    }
+    let aud_exts = [".mp3", ".wav", ".ogg", ".oga", ".flac", ".m4a", ".aac", ".opus", ".wma"];
+    if ends_any(low, aud_exts) {
+        return "audio";
+    }
+    if low.ends_with(".pdf") {
+        return "pdf";
     }
     if low.ends_with(".zip") {
         return "zip";
     }
     return "document";
+}
+
+/// High-level media category for sidebar filtering ("folder"|"image"|"video"|"audio"|"doc"|"archive"|"other").
+public fn media_category(name: string, is_dir_v: bool) -> string {
+    if is_dir_v {
+        return "folder";
+    }
+    let vk = viewer_kind(name);
+    if vk == "image" or vk == "video" or vk == "audio" {
+        return vk;
+    }
+    if vk == "zip" {
+        return "archive";
+    }
+    let low = string(name).lower();
+    if vk == "text" or vk == "pdf" or ends_any(low, [".doc", ".docx", ".odt", ".rtf", ".xls", ".xlsx", ".ods", ".ppt", ".pptx"]) {
+        return "doc";
+    }
+    return "other";
 }
 
 public fn image_mime(name: string) -> string {

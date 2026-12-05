@@ -574,12 +574,16 @@ public class FmspService {
         });
     }
 
-    /// Read an image file as a base64 data URI (capped at 8 MB for instant UI rendering).
+    /// Read an image file as a base64 data URI (capped at 12 MB; excludes SVG/HEIC).
     public fn read_image_data_url(self, path: string) -> map {
         let _ = self;
+        let low = entry_model.base_name(path).lower();
+        if low.ends_with(".svg") or low.ends_with(".heic") {
+            return errors.err_result(errors.make("local", "format requires stream or system viewer"));
+        }
         let sr = file_size(path);
-        if sr.is_ok() and int(sr.unwrap()) > 8388608 {
-            return errors.err_result(errors.make("local", "image is larger than 8 MB; open with system app instead"));
+        if sr.is_ok() and int(sr.unwrap()) > 12582912 {
+            return errors.err_result(errors.make("local", "image is larger than 12 MB; open with system app instead"));
         }
         let br = read_bytes(path);
         if br.is_err() {
@@ -588,6 +592,58 @@ public class FmspService {
         let b64 = base64_encode(br.unwrap());
         let mime = entry_model.image_mime(entry_model.base_name(path));
         return errors.ok_result("data:" + mime + ";base64," + b64);
+    }
+
+    /// Cached thumbnail data URI for images <= 512 KB (returns "" if larger or unsupported).
+    public fn read_thumb_data_url(self, path: string) -> string {
+        let low = entry_model.base_name(path).lower();
+        if low.ends_with(".svg") or low.ends_with(".heic") {
+            return "";
+        }
+        if entry_model.media_category(entry_model.base_name(path), false) != "image" {
+            return "";
+        }
+        return string(self.cache.remember(
+            "thumb:" + path,
+            cfg.CACHE_TTL_MS,
+            ["thumbs"],
+            () => {
+                try {
+                    let sr = file_size(path);
+                    if sr.is_err() or int(sr.unwrap()) <= 0 or int(sr.unwrap()) > 524288 {
+                        return "";
+                    }
+                    let br = read_bytes(path);
+                    if br.is_err() {
+                        return "";
+                    }
+                    let mime = entry_model.image_mime(entry_model.base_name(path));
+                    if not mime.starts_with("image/") or mime == "image/svg+xml" {
+                        return "";
+                    }
+                    return "data:" + mime + ";base64," + base64_encode(br.unwrap());
+                } catch (_e) {
+                    return "";
+                }
+            }
+        ));
+    }
+
+    /// Read any binary file (PDF, audio, video) as base64 up to max_bytes for same-origin Blob mounting.
+    public fn read_file_base64(self, path: string, max_bytes: int = 16777216) -> map {
+        let _ = self;
+        let sr = file_size(path);
+        if sr.is_err() {
+            return errors.err_result(errors.make("local", "cannot stat file", sr.unwrap_err()));
+        }
+        if int(sr.unwrap()) > max_bytes {
+            return errors.err_result(errors.make("local", "file exceeds inline buffer limit"));
+        }
+        let br = read_bytes(path);
+        if br.is_err() {
+            return errors.err_result(errors.make("local", "cannot read file", br.unwrap_err()));
+        }
+        return errors.ok_result(base64_encode(br.unwrap()));
     }
 
     /// List entries inside a .zip archive.
@@ -734,14 +790,17 @@ public class FmspService {
         };
     }
 
-    /// Discover standard user folders & Windows drives (safely guarded for web/WASM).
+    /// Discover standard user folders (including OneDrive-redirected Desktop/Documents/Pictures)
+    /// & Windows drives (safely guarded for web/WASM).
     public fn system_places(self) -> list {
         let _ = self;
         let places = [];
+        let seen = {};
         let dl = entry_model.normalize_path(cfg.downloads_dir());
         places.push({
             "label": "App Files", "icon": "📥", "path": dl
         });
+        seen[dl.lower()] = true;
         try {
             let home_opt = env("USERPROFILE");
             let home = "";
@@ -754,15 +813,39 @@ public class FmspService {
                 }
             }
             if home != "" and is_dir(home) {
+                let od_opt = env("OneDrive");
+                let od = "";
+                if string(od_opt) != "none" {
+                    od = entry_model.normalize_path(string(od_opt.unwrap()));
+                } elif is_dir(home + "/OneDrive") {
+                    od = home + "/OneDrive";
+                }
+                let desktop_p = if od != "" and is_dir(od + "/Desktop") {
+                    od + "/Desktop" } else {
+                    home + "/Desktop"
+                };
+                let docs_p = if od != "" and is_dir(od + "/Documents") {
+                    od + "/Documents" } else {
+                    home + "/Documents"
+                };
+                let pics_p = if od != "" and is_dir(od + "/Pictures") {
+                    od + "/Pictures" } else {
+                    home + "/Pictures"
+                };
                 let cand = [
-                    ["Desktop", "🖥️", home + "/Desktop"],
-                    ["Documents", "📄", home + "/Documents"],
                     ["Downloads", "⬇️", home + "/Downloads"],
+                    ["Desktop", "🖥️", desktop_p],
+                    ["Documents", "📄", docs_p],
+                    ["Pictures", "🖼", pics_p],
+                    ["Videos", "🎬", home + "/Videos"],
+                    ["Music", "🎵", home + "/Music"],
                     ["Home", "🏠", home],
                 ];
                 for c in cand {
-                    let cp = string(c[2]);
-                    if is_dir(cp) and cp != dl {
+                    let cp = entry_model.normalize_path(string(c[2]));
+                    let lk = cp.lower();
+                    if is_dir(cp) and not seen.has(lk) {
+                        seen[lk] = true;
                         places.push({
                             "label": string(c[0]), "icon": string(c[1]), "path": cp
                         });
@@ -771,7 +854,9 @@ public class FmspService {
             }
             let drives = ["C:/", "D:/", "E:/", "F:/"];
             for drv in drives {
-                if is_dir(drv) {
+                let lk = drv.lower();
+                if is_dir(drv) and not seen.has(lk) {
+                    seen[lk] = true;
                     places.push({
                         "label": "Drive " + drv.slice(0, 2), "icon": "💾", "path": drv
                     });

@@ -16,6 +16,9 @@ fn tone_class(kind: map, is_dir_v: bool) -> string {
     if type_name.contains("archive") {
         return "fmsp-icon-tile fmsp-archive";
     }
+    if type_name.contains("video") or type_name.contains("audio") {
+        return "fmsp-icon-tile fmsp-media";
+    }
     if type_name.contains("sheet") or type_name.contains("spreadsheet") or type_name.contains("source") or type_name.contains("text") {
         return "fmsp-icon-tile fmsp-sheet";
     }
@@ -72,9 +75,13 @@ fn action_button(a: map, name: string) -> map {
     if a.has("label") {
         label = string(a["label"]);
     }
+    let extra_cls = "fmsp-action";
+    if a.has("cls") and string(a["cls"]) != "" {
+        extra_cls += " " + string(a["cls"]);
+    }
     return ui.iconbutton(string(a["icon"]), string(a["event"]), string(a["variant"]), {
         "arg": string(a["arg"]),
-        "cls": "fmsp-action",
+        "cls": extra_cls,
         "aria_label": label + ": " + name
     });
 }
@@ -149,8 +156,8 @@ public fn FileRow(e: map, actions: list, open_event: string) -> map {
     return ui.node("listtile", props, []);
 }
 
-/// Windows Explorer-style Details row: Icon + Name | Type | Size | Modified | Actions.
-public fn WinDetailsRow(e: map, actions: list, open_event: string) -> map {
+/// Windows Explorer-style Details row: Icon/Thumb + Name | Type | Size | Modified | Actions.
+public fn WinDetailsRow(e: map, actions: list, open_event: string, thumb_url: string = "") -> map {
     let name = string(e["name"]);
     let path = if e.has("path") {
         string(e["path"]) } else {
@@ -180,11 +187,17 @@ public fn WinDetailsRow(e: map, actions: list, open_event: string) -> map {
     } else {
         "—"
     };
-    let icon_tile = ui.node("span", {
-        "cls": tone_class(kind, is_dir_v) + " fmsp-icon-sm",
-        "role": "img",
-        "aria_label": type_lbl
-    }, [ui.text(glyph, "body")]);
+    let icon_tile = if thumb_url != "" {
+        ui.image(thumb_url, {
+            "cls": "fmsp-row-thumb", "alt": name
+        })
+    } else {
+        ui.node("span", {
+            "cls": tone_class(kind, is_dir_v) + " fmsp-icon-sm",
+            "role": "img",
+            "aria_label": type_lbl
+        }, [ui.text(glyph, "body")])
+    };
 
     let btns = [];
     for a in actions {
@@ -241,8 +254,8 @@ public fn WinDetailsRow(e: map, actions: list, open_event: string) -> map {
     return ui.row(cells, row_props);
 }
 
-/// Windows Explorer-style Large Icons grid tile.
-public fn WinGridTile(e: map, actions: list, open_event: string) -> map {
+/// Windows Explorer-style Large Icons grid tile (shows real thumbnail for images).
+public fn WinGridTile(e: map, actions: list, open_event: string, thumb_url: string = "") -> map {
     let name = string(e["name"]);
     let path = if e.has("path") {
         string(e["path"]) } else {
@@ -267,12 +280,19 @@ public fn WinGridTile(e: map, actions: list, open_event: string) -> map {
             btns.push(action_button(a, name));
         }
     }
-    let body = ui.column([
+    let visual = if thumb_url != "" {
+        ui.image(thumb_url, {
+            "cls": "fmsp-tile-thumb", "alt": name
+        })
+    } else {
         ui.node("span", {
             "cls": tone_class(kind, is_dir_v) + " fmsp-icon-lg",
             "role": "img",
             "aria_label": string(kind["type"])
-        }, [ui.text(glyph, "body")]),
+        }, [ui.text(glyph, "body")])
+    };
+    let body = ui.column([
+        visual,
         ui.node("text", {
             "text": name, "cls": "fmsp-tile-name"
         }, []),

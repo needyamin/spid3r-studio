@@ -1,17 +1,21 @@
 // workspace/fmsp/views/ConnectionsView.mt
-// Connections: reference-derived server list plus the working local-network
-// sharing card and FTP add/edit form.
+// Documents by Readdle style Connections screen:
+// Saved FTP services, Wi-Fi Transfer, and inline remote FTP file browsing
+// (no separate Web Browser tab).
 
 import "studio/Components" as ui;
 import "studio/State" as state;
 import "components/ConnectionCard" as card_comp;
+import "components/FileRow" as row_comp;
 
 public fn ConnectionsView() -> map {
     let conns = state.get_list("conns");
     let caps = state.get_map("caps");
     let active_id = string(state.get_or("active_conn_id", ""));
+    let active = state.get_map("active_conn");
     let editing = string(state.get_or("conn_editing", ""));
     let query = string(state.get_or("conn_search", ""));
+    let share_link = string(state.get_or("share_link", ""));
 
     let visible = [];
     for c in conns {
@@ -21,26 +25,77 @@ public fn ConnectionsView() -> map {
     }
 
     let kids = [
-    ui.navbar("Connections", [ui.button(if editing != "" {
-        "Editing…" } else {
-        "Add service"
-    }, "conn_add_open", "primary", {
-        "aria_label": "Add a saved FTP service"
-    })]),
-    search_row("Search connections", "conn_search_field", query),
+        ui.navbar("Connections", [
+            ui.button(if editing != "" {
+                "Editing…" } else {
+                "+ Add"
+            }, "conn_add_open", "primary", {
+                "aria_label": "Add a saved FTP service"
+            }),
+        ]),
+        search_row("Search connections", "conn_search_field", query),
     ];
 
     if caps != null and caps.has("error") {
         kids.push(ui.card_text("FTP engine unavailable", string(caps["error"])));
     }
 
-    kids.push(section_head("FTP servers", string(visible.len()) + " saved"));
+    // Wi-Fi Transfer (Documents by Readdle signature card)
+    kids.push(section_head("Wi-Fi Transfer", if share_link != "" {
+        "Active" } else {
+        "Ready"
+    }));
+    let wifi_row = ui.row([
+        ui.node("span", {
+            "cls": "fmsp-icon-tile fmsp-folder",
+            "role": "img",
+            "aria_label": "Wi-Fi Transfer"
+        }, [ui.text("📶", "body")]),
+        ui.column([
+            ui.text("Wi-Fi Transfer", "title"),
+            ui.text(if share_link != "" {
+                share_link } else {
+                "Transfer files wirelessly over your local network"
+            }, if share_link != "" {
+                "mono" } else {
+                "caption"
+            }),
+        ], {
+            "gap": 2
+        }),
+    ], {
+        "gap": 12
+    });
+    if share_link != "" {
+        kids.push(ui.card([
+            wifi_row,
+            ui.row([
+                ui.button("Open", "share_open", "primary"),
+                ui.button("Copy Link", "share_copy", "secondary"),
+                ui.button("Stop", "share_stop", "danger"),
+            ], {
+                "gap": 8
+            }),
+        ], {
+            "padding": 14
+        }));
+    } else {
+        kids.push(ui.card([
+            wifi_row,
+            ui.button("Start Wi-Fi Transfer", "share_start", "primary"),
+        ], {
+            "padding": 14
+        }));
+    }
+
+    // Saved FTP Services
+    kids.push(section_head("FTP Servers", string(visible.len()) + " saved"));
     if visible.len() == 0 {
         kids.push(
             ui.empty(
-                "🌐",
+                "☁️",
                 "No saved connections",
-                "Add your first FTP server with the button above."
+                "Tap + Add Connection to connect an FTP server."
             )
         );
     } else {
@@ -58,41 +113,102 @@ public fn ConnectionsView() -> map {
         }));
     }
 
-    let share_link = string(state.get_or("share_link", ""));
-    kids.push(section_head("Local network", if share_link != "" {
-        "Active" } else {
-        "Ready"
-    }));
-    let wifi_row = ui.row([ui.node("span", {
-        "cls": "fmsp-icon-tile fmsp-folder",
-        "role": "img",
-        "aria_label": "Wi-Fi transfer"
-    }, [ui.text("📤", "body")]), ui.column([ui.text("Wi-Fi transfer", "title"), ui.text(if share_link != "" {
-        share_link } else {
-        "Start sharing from My Files"
-    }, "mono")], {
-        "gap": 0
-    })], {
-        "gap": 10
-    });
-    if share_link != "" {
-        kids.push(ui.card([wifi_row, ui.spacer(4), ui.row([ui.button("Open", "share_open", "primary"), ui.button("Copy link", "share_copy", "secondary"), ui.button("Stop", "share_stop", "danger")], {
-            "gap": 8
-        })], {
-            "padding": 12
-        }));
-    } else {
-        kids.push(ui.card([wifi_row, ui.spacer(4), ui.button("Start sharing", "share_start", "primary")], {
+    // Inline Remote FTP Explorer when a server is connected
+    if active.len() > 0 {
+        let rpath = string(state.get_or("remote_path", "/"));
+        let rentries = state.get_list("remote_entries");
+        let rok = state.get_or("remote_ok", false) == true;
+        let rload = state.get_or("remote_loading", false) == true;
+        let rlabel = if active.has("label") {
+            string(active["label"]) } else {
+            "FTP Server"
+        };
+
+        kids.push(section_head("Connected · " + rlabel, rpath));
+        let rcard_kids = [
+            ui.row([
+                ui.iconbutton("⬆", "remote_up", "surface", {
+                    "aria_label": "Up one remote folder"
+                }),
+                ui.iconbutton("🔄", "remote_refresh", "surface", {
+                    "aria_label": "Refresh remote folder"
+                }),
+                ui.text(rpath, "mono"),
+                ui.flex_spacer(),
+                ui.button("+ Upload / Folder", "remote_add_open", "secondary", {
+                    "cls": "fmsp-pill"
+                }),
+            ], {
+                "gap": 8
+            }),
+        ];
+        if rload {
+            rcard_kids.push(ui.spinner(22, "Listing " + rpath));
+        }
+        if not rload and state.get_or("remote_error", "") != "" {
+            rcard_kids.push(ui.card_text("Listing failed", string(state.get_or("remote_error", ""))));
+        }
+        if not rload and rok and rentries.len() == 0 {
+            rcard_kids.push(ui.empty("📂", "Empty remote folder", "Upload a file or create a folder above."));
+        }
+        if not rload and rok and rentries.len() > 0 {
+            let ri = 0;
+            for e in rentries {
+                if ri > 0 {
+                    rcard_kids.push(ui.divider());
+                }
+                let acts = [];
+                if e["is_dir"] == false {
+                    acts.push({
+                        "icon": "⬇️", "event": "remote_download", "arg": string(e["path"]), "variant": "secondary", "label": "Download"
+                    });
+                }
+                acts.push({
+                    "icon": "✏️", "event": "remote_rename_ask", "arg": string(e["path"]), "variant": "ghost", "label": "Rename"
+                });
+                acts.push({
+                    "icon": "🗑️", "event": "remote_delete_ask", "arg": string(e["path"]), "variant": "ghost", "label": "Delete"
+                });
+                rcard_kids.push(row_comp.FileRow(e, acts, "remote_enter"));
+                ri += 1;
+            }
+        }
+        kids.push(ui.card(rcard_kids, {
             "padding": 12
         }));
     }
 
+    let page_kids = [
+        ui.column(kids, {
+            "cls": "fmsp-conn-wrap", "gap": 14
+        }),
+    ];
+
     if state.get_or("conn_add_open", false) == true or editing != "" {
-        kids.push(add_form_dialog());
+        page_kids.push(add_form_dialog());
+    }
+
+    if state.get_or("remote_add_open", false) == true {
+        let rpath = string(state.get_or("remote_path", "/"));
+        page_kids.push(
+            ui.sheet([
+                ui.text("Add to " + rpath, "title"),
+                ui.text("Upload a local file or create a folder on the server.", "muted"),
+                ui.form([ui.input("Full path of local file", "remote_upload_field", string(state.get_or("remote_upload_path", "")), "text", {
+                    "id": "remote-upload-input"
+                }), ui.button("Upload File", "remote_upload", "primary")], "remote_upload"),
+                ui.form([ui.input("New folder name", "remote_mkdir_field", string(state.get_or("remote_mkdir_name", "")), "text", {
+                    "id": "remote-mkdir-input"
+                }), ui.button("Create Folder", "remote_mkdir", "secondary")], "remote_mkdir"),
+                ui.button("Cancel", "remote_add_close", "ghost"),
+            ], {
+                "onDismiss": "remote_add_close"
+            })
+        );
     }
 
     if state.get_or("confirm_conn_delete", "") != "" {
-        kids.push(
+        page_kids.push(
             ui.confirm(
                 "Remove this connection?",
                 "The saved server entry will be deleted. Files on the server are not touched.",
@@ -104,19 +220,40 @@ public fn ConnectionsView() -> map {
         );
     }
 
+    if string(state.get_or("confirm_remote_delete", "")) != "" {
+        page_kids.push(
+            ui.confirm(
+                "Delete remote item?",
+                string(state.get_or("confirm_remote_delete", "")) + " will be permanently removed from the server.",
+                "remote_delete_confirm",
+                "remote_delete_cancel",
+                "Delete",
+                "Cancel"
+            )
+        );
+    }
+
+    if string(state.get_or("rename_target", "")) != "" {
+        page_kids.push(ui.dialog("Rename", "New name for " + string(state.get_or("rename_target", "")), [ui.input("New name", "remote_rename_field", string(state.get_or("rename_new_name", "")), "text", {
+            "id": "remote-rename-input", "flex": 1
+        }), ui.row([ui.button("Rename", "remote_rename_exec", "primary"), ui.button("Cancel", "remote_rename_cancel", "secondary")], {
+            "gap": 8
+        })], "remote_rename_cancel"));
+    }
+
     let tmsg = string(state.get_or("toast_msg", ""));
     if tmsg != "" {
-        kids.push(ui.toast(tmsg, string(state.get_or("toast_variant", "info")), "dismiss_toast"));
+        page_kids.push(ui.toast(tmsg, string(state.get_or("toast_variant", "info")), "dismiss_toast"));
     }
-    return ui.page(kids);
+    return ui.page(page_kids);
 }
 
 fn search_row(placeholder: string, event: string, value: string) -> map {
-    return ui.row([ui.text("🔍", "body"), ui.input(placeholder, event, value, "search", {
+    return ui.row([ui.text("🔍", "caption"), ui.input(placeholder, event, value, "search", {
         "aria_label": placeholder
     })], {
         "cls": "fmsp-search",
-        "gap": 8
+        "gap": 6
     });
 }
 
@@ -147,27 +284,27 @@ fn add_form_dialog() -> map {
         dpass = string(draft["pass"]);
     }
     let actions = [
-    ui.form([ui.input("Name", "conn_field", dlabel, "text", {
-        "arg": "label", "id": "conn-label-input"
-    }), ui.input("Host", "conn_field", dhost, "text", {
-        "arg": "host", "id": "conn-host-input"
-    }), ui.input("Port (optional, default 21)", "conn_field", dport, "text", {
-        "arg": "port"
-    }), ui.input("Username (optional)", "conn_field", duser, "text", {
-        "arg": "user"
-    }), ui.input("Password (optional)", "conn_field", dpass, "password", {
-        "arg": "pass"
-    }), ui.row([ui.button(if editing != "" {
-        "Save changes" } else {
-        "Save service"
-    }, "conn_save", "primary", {
-        "flex": 1
-    }), if editing != "" {
-        ui.button("Cancel", "conn_cancel_edit", "secondary") } else {
-        ui.button("Close", "conn_add_close", "ghost")
-    }], {
-        "gap": 8
-    })], "conn_save"),
+        ui.form([ui.input("Name", "conn_field", dlabel, "text", {
+            "arg": "label", "id": "conn-label-input"
+        }), ui.input("Host", "conn_field", dhost, "text", {
+            "arg": "host", "id": "conn-host-input"
+        }), ui.input("Port (optional, default 21)", "conn_field", dport, "text", {
+            "arg": "port"
+        }), ui.input("Username (optional)", "conn_field", duser, "text", {
+            "arg": "user"
+        }), ui.input("Password (optional)", "conn_field", dpass, "password", {
+            "arg": "pass"
+        }), ui.row([ui.button(if editing != "" {
+            "Save Changes" } else {
+            "Save Connection"
+        }, "conn_save", "primary", {
+            "flex": 1
+        }), if editing != "" {
+            ui.button("Cancel", "conn_cancel_edit", "secondary") } else {
+            ui.button("Close", "conn_add_close", "ghost")
+        }], {
+            "gap": 8
+        })], "conn_save"),
     ];
     let ferr = string(state.get_or("conn_form_error", ""));
     if ferr != "" {
@@ -175,8 +312,8 @@ fn add_form_dialog() -> map {
     }
     return ui.dialog(
         if editing != "" {
-            "Edit service" } else {
-            "Add service"
+            "Edit Connection" } else {
+            "Add Connection"
         },
         "FTP server details. FTP transfers are unencrypted; use a trusted network.",
         actions,

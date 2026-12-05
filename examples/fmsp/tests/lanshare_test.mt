@@ -49,10 +49,18 @@ fn main() -> int {
     // 4. page_html embeds the JS PUT upload UI
     let page = ls.page_html(8688, "tok123");
     check(
-        page.contains("fetch(") and page.contains("/upload/") and page.contains("type='file'") and page.contains("tok123"),
-        "page_html embeds the PUT upload UI with the share token"
+        page.contains("fetch(") and page.contains("/upload/") and page.contains("type='file'") and page.contains("tok123") and page.contains("<video") and page.contains("<audio"),
+        "page_html embeds full multimedia Web FM (upload, video, audio) with share token"
     );
     check(ls.query_value("/upload/a.txt?token=tok123", "token") == "tok123", "query_value extracts a token");
+    check(
+        ls.guess_mime("clip.mp4") == "video/mp4" and ls.guess_mime("song.mp3") == "audio/mpeg" and ls.guess_mime("pic.webp") == "image/webp" and ls.guess_mime("doc.pdf") == "application/pdf",
+        "guess_mime classifies video, audio, image, and PDF types"
+    );
+    let rng = ls.parse_byte_range("bytes=10-25", 100);
+    check(rng["has"] == true and int(rng["start"]) == 10 and int(rng["end"]) == 25, "parse_byte_range parses explicit Range header");
+    let hx_round = ls.decode_hex_utf8(string(bytes("C:/Users/demo/my video.mp4").to_hex()));
+    check(hx_round == "C:/Users/demo/my video.mp4", "decode_hex_utf8 round-trips paths with spaces");
 
     // 5. End-to-end: start, GET the page, PUT a text file, PUT a real PNG, stop
     let share_dir = "examples/fmsp/.tmp_share_test";
@@ -82,8 +90,8 @@ fn main() -> int {
 
         let gr = ns.request("GET", "http://127.0.0.1:8891/?token=" + token, null, null, null);
         check(
-            gr.is_ok() and ns.ok_status(gr.unwrap()) and string(gr.unwrap()["body"]).contains("fetch("),
-            "GET serves the embed page with a valid token"
+            gr.is_ok() and ns.ok_status(gr.unwrap()) and string(gr.unwrap()["body"]).contains("fetch(") and string(gr.unwrap()["body"]).ends_with("</html>"),
+            "GET serves the complete UTF-8 Web File Manager HTML without Content-Length truncation"
         );
 
         // 5a. Text upload via raw PUT
@@ -138,6 +146,41 @@ fn main() -> int {
         // 5c. Missing body → 400
         let er = ns.request("PUT", "http://127.0.0.1:8891/upload/empty.bin?token=" + token, map("Content-Type", "application/octet-stream"), "", null);
         check(er.is_ok() and not ns.ok_status(er.unwrap()), "empty body rejected with 4xx");
+
+        // 5d. Web File Manager REST API: list, mkdir, newfile, save, download, rename, delete, traversal guard
+        let lr = ns.request("GET", "http://127.0.0.1:8891/api/list?dir=&token=" + token, null, null, null);
+        check(lr.is_ok() and ns.ok_status(lr.unwrap()) and string(lr.unwrap()["body"]).contains("test_upload.txt"), "/api/list returns uploaded entries as JSON");
+
+        let mk = ns.request("POST", "http://127.0.0.1:8891/api/mkdir?dir=&name=docs_sub&token=" + token, null, "", null);
+        check(mk.is_ok() and ns.ok_status(mk.unwrap()) and is_dir(share_dir + "/docs_sub"), "/api/mkdir creates subfolder");
+
+        let nf = ns.request("POST", "http://127.0.0.1:8891/api/newfile?dir=docs_sub&name=note.md&token=" + token, null, "", null);
+        check(nf.is_ok() and ns.ok_status(nf.unwrap()) and file_exists(share_dir + "/docs_sub/note.md"), "/api/newfile creates document in subfolder");
+
+        let sv = ns.request("POST", "http://127.0.0.1:8891/api/save?path=docs_sub/note.md&token=" + token, map("Content-Type", "text/plain"), "# Hello Web FM", null);
+        check(sv.is_ok() and ns.ok_status(sv.unwrap()), "/api/save persists edited document");
+
+        let dl = ns.request("GET", "http://127.0.0.1:8891/api/download?path=docs_sub/note.md&inline=1&token=" + token, null, null, null);
+        check(dl.is_ok() and ns.ok_status(dl.unwrap()) and string(dl.unwrap()["body"]) == "# Hello Web FM", "/api/download returns exact document content");
+
+        let dl_rng = ns.request("GET", "http://127.0.0.1:8891/api/download?path=docs_sub/note.md&inline=1&token=" + token, map("Range", "bytes=0-6"), null, null);
+        check(dl_rng.is_ok() and int(dl_rng.unwrap()["status"]) == 206 and string(dl_rng.unwrap()["body"]) == "# Hello", "/api/download honors HTTP Range with 206 Partial Content");
+        if dl_rng.is_ok() {
+            let hdrs = dl_rng.unwrap()["headers"];
+            check(
+                string(hdrs["cross-origin-resource-policy"]) == "cross-origin" and string(hdrs["access-control-allow-private-network"]) == "true",
+                "/api/download emits CORP and Private-Network-Access headers for WebView2"
+            );
+        }
+
+        let rn = ns.request("POST", "http://127.0.0.1:8891/api/rename?path=docs_sub/note.md&name=renamed.md&token=" + token, null, "", null);
+        check(rn.is_ok() and ns.ok_status(rn.unwrap()) and file_exists(share_dir + "/docs_sub/renamed.md"), "/api/rename renames file");
+
+        let trav = ns.request("GET", "http://127.0.0.1:8891/api/list?dir=..&token=" + token, null, null, null);
+        check(trav.is_ok() and int(trav.unwrap()["status"]) == 400, "/api/list rejects path traversal");
+
+        let dd = ns.request("POST", "http://127.0.0.1:8891/api/delete?path=docs_sub&token=" + token, null, "", null);
+        check(dd.is_ok() and ns.ok_status(dd.unwrap()) and not is_dir(share_dir + "/docs_sub"), "/api/delete recursively removes folder");
     }
 
     // 6. stop: flag written, worker exits and clears it, port goes dead

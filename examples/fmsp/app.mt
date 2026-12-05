@@ -20,7 +20,6 @@ import "controllers/FmspController" as fmsp_ctrl;
 import "repositories/ConnectionRepository" as conn_repo;
 import "services/FmspService" as fmsp_svc;
 import "views/ConnectionsView" as conn_view;
-import "views/BrowserView" as browser_view;
 import "views/LocalView" as local_view;
 
 fn build_container() {
@@ -43,19 +42,18 @@ public fn studio_app() {
     .data_dir(cfg.data_dir())
     .page("My Files", local_view.LocalView)
     .page("Files", local_view.LocalView)
-    .page("Browser", browser_view.BrowserView)
-    .page("FTP", browser_view.BrowserView)
     .page("Connections", conn_view.ConnectionsView)
     .boot(() => {
         storage.migrate(cfg.SCHEMA_VERSION, (_from, data) => data);
         fmsp_ctrl.on_boot();
     })
+    .on_ready(() => {
+        fmsp_ctrl.on_ready();
+    })
     .tab_pages([{
-        "label": "My Files", "icon": "🗄"
+        "label": "My Files", "icon": "📁"
     }, {
-        "label": "Browser", "icon": "🌐"
-    }, {
-        "label": "Connections", "icon": "☁"
+        "label": "Connections", "icon": "☁️"
     },])
     .on_file_drop(fmsp_ctrl.on_file_drop);
     let handlers = [

@@ -1,6 +1,7 @@
 // workspace/fmsp/controllers/FmspController.mt
 // Thin MVC controller coordinating views, State snapshots, Router, Theme, and FmspService.
 
+import "studio/App" as appkit;
 import "studio/Bridge" as br;
 import "studio/Errors" as errors;
 import "studio/Router" as nav;
@@ -49,10 +50,82 @@ public fn on_boot() {
     }
     try {
         sync_state();
+        if string(state.get_or("local_path", "")) == "" {
+            state.set("local_path", default_start_dir());
+        }
         refresh_local();
     } catch (_e) {
         let _ = _e;
     }
+}
+
+public fn on_ready() {
+    // Re-apply skin AFTER App.mt injects <style data-studio="1"> so FMSP styles
+    // always sit last in document.head on desktop WebView2.
+    skin.apply();
+    // Start localhost-only (127.0.0.1) loopback media bridge for desktop Video/Audio/Image/PDF playback.
+    try {
+        if string(state.get_or("media_base_url", "")) == "" {
+            let mres = share.start_local_media(br.session_nonce());
+            if errors.is_ok_result(mres) {
+                let minfo = mres["value"];
+                state.set("media_base_url", string(minfo["base"]));
+                state.set("media_nonce", string(minfo["token"]));
+                appkit.request_render();
+            }
+        }
+    } catch (_e) {
+        let _ = _e;
+    }
+}
+
+fn default_start_dir() -> string {
+    try {
+        let home_opt = env("USERPROFILE");
+        let home = "";
+        if string(home_opt) != "none" {
+            home = entry_model.normalize_path(string(home_opt.unwrap()));
+        } else {
+            let h2 = env("HOME");
+            if string(h2) != "none" {
+                home = entry_model.normalize_path(string(h2.unwrap()));
+            }
+        }
+        if home != "" {
+            let od_opt = env("OneDrive");
+            let od = "";
+            if string(od_opt) != "none" {
+                od = entry_model.normalize_path(string(od_opt.unwrap()));
+            } elif is_dir(home + "/OneDrive") {
+                od = home + "/OneDrive";
+            }
+            let cands = [home + "/Downloads"];
+            if od != "" {
+                cands.push(od + "/Documents");
+                cands.push(od + "/Desktop");
+            }
+            cands.push(home + "/Documents");
+            cands.push(home);
+            for d in cands {
+                let dp = string(d);
+                if is_dir(dp) {
+                    let ld = list_dir(dp);
+                    if ld.is_ok() and ld.unwrap().len() > 0 {
+                        return dp;
+                    }
+                }
+            }
+            if is_dir(home + "/Downloads") {
+                return home + "/Downloads";
+            }
+            if is_dir(home) {
+                return home;
+            }
+        }
+    } catch (_e) {
+        let _ = _e;
+    }
+    return cfg.downloads_dir();
 }
 
 // ---------------------------------------------------------------------
@@ -116,7 +189,19 @@ fn refresh_local() {
     if errors.is_ok_result(res) {
         let skey = string(state.get_or("local_sort_key", "name"));
         let sasc = state.get_or("local_sort_asc", true) == true;
-        state.set("local_entries", entry_model.sort_entries_by(res["value"], skey, sasc));
+        let sorted = entry_model.sort_entries_by(res["value"], skey, sasc);
+        // Attach cached base64 thumbnails for small images (<= 512 KB, zero broken icons).
+        let enriched = [];
+        for item in sorted {
+            if item["is_dir"] != true and entry_model.media_category(string(item["name"]), false) == "image" {
+                let th = active_svc.read_thumb_data_url(string(item["path"]));
+                if th != "" {
+                    item["thumb_src"] = th;
+                }
+            }
+            enriched.push(item);
+        }
+        state.set("local_entries", enriched);
         state.set("local_ok", true);
     } else {
         state.drop("local_entries");
@@ -149,6 +234,8 @@ fn switch_local(dir: string, record_hist: bool = true) {
         state.set("nav_forward", []);
     }
     state.set("local_path", target);
+    state.set("local_filter", "all");
+    state.drop("local_search");
     clear_viewer_state();
     refresh_local();
 }
@@ -162,10 +249,84 @@ fn clear_viewer_state() {
     state.drop("viewer_path");
     state.drop("viewer_kind");
     state.drop("viewer_image_src");
+    state.drop("viewer_media_url");
     state.drop("viewer_zip_entries");
     state.drop("viewer_props");
     state.drop("viewer_error");
     state.drop("viewer_mode");
+    try {
+        br.eval("if(window.__fmspBlobUrl){try{URL.revokeObjectURL(window.__fmspBlobUrl);}catch(_){}window.__fmspBlobUrl=null;}");
+    } catch (_e) {}
+}
+
+fn mount_media_js(kind: string, murl: string, b64: string, mime: string) {
+    let payload = json_write({
+        "kind": kind, "url": murl, "b64": b64, "mime": mime
+    });
+    let script = r#"(function(cfg){
+  if(window.__fmspBlobUrl){try{URL.revokeObjectURL(window.__fmspBlobUrl);}catch(_){}window.__fmspBlobUrl=null;}
+  function makeBlob(){
+    if(!cfg.b64)return '';
+    var bin=atob(cfg.b64),arr=new Uint8Array(bin.length);
+    for(var i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);
+    var url=URL.createObjectURL(new Blob([arr],{type:cfg.mime||'application/octet-stream'}));
+    window.__fmspBlobUrl=url;
+    return url;
+  }
+  var tries=0;
+  function mount(){
+    var host=document.getElementById('fmsp-media-host');
+    if(!host){if(tries++<40)setTimeout(mount,25);return;}
+    host.innerHTML='';
+    var preferBlob=(cfg.kind==='pdf'||cfg.kind==='audio')&&cfg.b64;
+    var src=preferBlob?makeBlob():(cfg.url||makeBlob());
+    if(!src){host.innerHTML='<div class="muted">Preview unavailable. Use Open Externally above.</div>';return;}
+    if(cfg.kind==='pdf'){
+      var ifr=document.createElement('iframe');
+      ifr.className='fmsp-viewer-pdf';
+      ifr.src=src;
+      host.appendChild(ifr);
+    }else if(cfg.kind==='video'){
+      var v=document.createElement('video');
+      v.className='fmsp-viewer-video';
+      v.controls=true;v.playsInline=true;v.preload='metadata';
+      v.onerror=function(){
+        if(!v._fb&&cfg.b64){v._fb=true;var b=makeBlob();if(b){v.src=b;return;}}
+        host.innerHTML='<div class="muted">This video codec cannot play inline. Tap Open Externally above.</div>';
+      };
+      v.src=src;
+      host.appendChild(v);
+    }else if(cfg.kind==='audio'){
+      var a=document.createElement('audio');
+      a.className='fmsp-viewer-audio';
+      a.controls=true;a.preload='metadata';
+      a.onerror=function(){
+        if(!a._fb&&cfg.url&&src!==cfg.url){a._fb=true;a.src=cfg.url;return;}
+        host.innerHTML='<div class="muted">This audio format cannot play inline. Tap Open Externally above.</div>';
+      };
+      a.src=src;
+      host.appendChild(a);
+    }
+  }
+  setTimeout(mount,20);
+})("# + payload + ");";
+    try {
+        br.eval(script);
+    } catch (_e) {}
+}
+
+fn build_media_url(path: string) -> string {
+    let base = string(state.get_or("media_base_url", ""));
+    let nonce = string(state.get_or("media_nonce", ""));
+    if base == "" or nonce == "" {
+        return "";
+    }
+    try {
+        let hx = string(bytes(path).to_hex());
+        return base + "/media?hex=" + hx + "&token=" + nonce;
+    } catch (_e) {
+        return "";
+    }
 }
 
 public fn on_editor_leave_discard(_ev) {
@@ -301,7 +462,7 @@ public fn on_conn_connect(ev) {
 }
 
 public fn on_go_services(_ev) {
-    nav.switch_tab(2);
+    nav.switch_tab(1);
 }
 
 public fn on_go_ftp(_ev) {
@@ -322,7 +483,7 @@ public fn on_conn_search_field(ev) {
 
 public fn on_local_filter(ev) {
     let filter = arg_of(ev);
-    if filter == "all" or filter == "folders" or filter == "files" {
+    if filter == "all" or filter == "folders" or filter == "files" or filter == "recents" or filter == "favorites" or filter == "images" or filter == "videos" or filter == "audio" or filter == "docs" {
         state.set("local_filter", filter);
     }
 }
@@ -398,14 +559,18 @@ public fn on_share_start(_ev) {
         toast("Sharing is already active", "info");
         return;
     }
-    let dir = cfg.downloads_dir();
+    let dir = entry_model.normalize_path(string(state.get_or("local_path", cfg.downloads_dir())));
+    if not is_dir(dir) {
+        dir = cfg.downloads_dir();
+    }
     let token = br.session_nonce();
     let res = share.start(dir, SHARE_PORT, token);
     if errors.is_ok_result(res) {
         let info = res["value"];
         state.set("share_link", string(info["link"]));
         state.set("share_port", string(info["port"]));
-        toast("Sharing: " + string(info["link"]), "success");
+        state.set("share_dir", dir);
+        toast("Web File Manager live: " + string(info["link"]), "success");
         try {
             br.open_url(string(info["link"]));
         } catch (_e) {
@@ -443,10 +608,12 @@ public fn on_share_copy(_ev) {
 }
 
 public fn on_share_stop(_ev) {
-    let res = share.stop(cfg.downloads_dir());
+    let sdir = string(state.get_or("share_dir", cfg.downloads_dir()));
+    let res = share.stop(sdir);
     if errors.is_ok_result(res) {
         state.drop("share_link");
         state.drop("share_port");
+        state.drop("share_dir");
         toast("Sharing stopped", "success");
     } else {
         toast(res["error"].message, "danger");
@@ -709,8 +876,52 @@ fn open_local_path(raw_path: string) {
         if errors.is_ok_result(res) {
             state.set("viewer_image_src", res["value"]);
         } else {
-            state.set("viewer_error", res["error"].message);
+            let murl = build_media_url(path);
+            if murl != "" {
+                state.set("viewer_image_src", murl);
+            } else {
+                state.set("viewer_error", res["error"].message);
+            }
         }
+        return;
+    }
+    if vkind == "video" {
+        state.set("viewer_path", path);
+        state.set("viewer_kind", "video");
+        let murl = build_media_url(path);
+        let b64 = "";
+        let br_res = active_svc.read_file_base64(path, 16777216);
+        if errors.is_ok_result(br_res) {
+            b64 = string(br_res["value"]);
+        }
+        state.set("viewer_media_url", murl);
+        mount_media_js("video", murl, b64, share.guess_mime(name));
+        return;
+    }
+    if vkind == "audio" {
+        state.set("viewer_path", path);
+        state.set("viewer_kind", "audio");
+        let murl = build_media_url(path);
+        let b64 = "";
+        let br_res = active_svc.read_file_base64(path, 16777216);
+        if errors.is_ok_result(br_res) {
+            b64 = string(br_res["value"]);
+        }
+        state.set("viewer_media_url", murl);
+        mount_media_js("audio", murl, b64, share.guess_mime(name));
+        return;
+    }
+    if vkind == "pdf" {
+        state.set("viewer_path", path);
+        state.set("viewer_kind", "pdf");
+        let murl = build_media_url(path);
+        let b64 = "";
+        let br_res = active_svc.read_file_base64(path, 20971520);
+        if errors.is_ok_result(br_res) {
+            b64 = string(br_res["value"]);
+        }
+        state.set("viewer_media_url", murl);
+        mount_media_js("pdf", murl, b64, "application/pdf");
         return;
     }
     if vkind == "zip" {
