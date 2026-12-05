@@ -15,9 +15,9 @@ Spid3r Studio is a cross-platform declarative UI framework, a scope-aware bundle
 Built apps carry zero runtime dependencies: desktop targets link a standalone native executable, web targets ship a bundled `spid3r.wasm` worker, and mobile targets generate Gradle/Kotlin or SwiftPM projects. iOS needs no Mac — `xtool` builds, signs, and USB-installs `.ipa` packages from Windows or Linux.
 
 ```bash
-spid3r run studio.mt new MyApp
-spid3r run studio.mt dev MyApp
-spid3r run studio.mt build MyApp --target web --release
+spid3r run studio.mt new MyApp                              # scaffold from the mvc template
+spid3r run studio.mt dev MyApp                              # hot-reload preview over the LAN
+spid3r run studio.mt build MyApp --target web --release     # CSP + SRI + sbom.json
 ```
 
 ## Requirements
@@ -67,6 +67,29 @@ On Windows, `AppStudio.bat` launches the Control Panel by double-click.
 | Encrypted secrets | WebCrypto AES-GCM | AndroidKeyStore | iOS Keychain | Host storage |
 | Release packaging + CycloneDX SBOM | CSP + SRI + `sbom.json` | Gradle R8 + signing + `sbom.json` | SwiftPM + `xtool` + `sbom.json` | Self-contained + MSIX/DMG + `sbom.json` |
 
+Each column maps to a pinned entry in `frameworks/registry.json`:
+
+```json
+{
+  "studioVersion": "1.5.0",
+  "spid3rTargetVersion": "1.5.0",
+  "frameworks": [
+    {
+      "id": "target-desktop",
+      "path": "targets/host.html",
+      "platforms": ["windows", "macos", "linux"],
+      "version": "1.5.0"
+    },
+    {
+      "id": "target-web-pwa",
+      "path": "targets/wasmhost.template.html",
+      "platforms": ["web", "pwa"],
+      "version": "1.5.0"
+    }
+  ]
+}
+```
+
 Every build runs a secret scanner (`BuildWeb.scan_secrets`) and `spid3r check --deny-warnings`. Never embed server secrets in client bundles.
 
 ## Project Structure
@@ -74,6 +97,21 @@ Every build runs a secret scanner (`BuildWeb.scan_secrets`) and `spid3r check --
 1. **SDK source** — this repo. `frameworks/` (UI framework, host templates), `core/` (CLI, MVC Control Panel, bundler, diagnostics), `packages/` (checksum-pinned toolchain catalog), `docs/`, `examples/`.
 2. **SDK home** — per-user, created by `studio install`. `%LOCALAPPDATA%\AppStudio` on Windows, `~/.appstudio` on Linux/macOS: `bin/studio`, installed `sdk/`, downloaded `toolchains/`, `cache/`, `logs/`.
 3. **User app** — anywhere on disk, created by `studio new`: `studio.json` manifest, `app.mt` composition root, `main.mt` native entry, `config/ models/ repositories/ services/ controllers/ views/ components/ tests/`, `vendor/studio/`, `build/`.
+
+The manifest is the only file you retarget a build from:
+
+```json
+{
+  "name": "Studio Demo",
+  "bundleID": "sh.appstudio.demo",
+  "version": "1.0.0",
+  "entry": "main.mt",
+  "architecture": "mvc",
+  "theme": { "mode": "light", "primary": "#4f46e5" },
+  "android": { "minSdk": 24, "targetSdk": 34, "versionCode": 1 },
+  "ios": { "deploymentTarget": "17" }
+}
+```
 
 ![3-layer architecture and 6-platform compilation pipeline](docs/diagrams/architecture-overview.svg)
 
@@ -116,6 +154,29 @@ spid3r run studio.mt doctor
 ```bash
 spid3r run studio.mt test                 # fmt --check + --deny-warnings + 6 suites
 node --test core/tests/client_js.test.mjs # ClientJS, wasm host, spid3r.wasm
+```
+
+CI runs the same gates on every push, plus a canary that asserts the strict checker rejects a deliberately broken fixture:
+
+```yaml
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Spid3r v1.5.0
+        run: |
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/needyamin/spid3r/main/install.sh | sh -s -- --no-modify-path --no-editor-ext
+
+      - name: Guard — verify spid3r binary is on PATH
+        run: |
+          command -v spid3r >/dev/null 2>&1 || { echo "spid3r not on PATH — gate did not run"; exit 1; }
+
+      - name: Format check, strict static checks, and all test suites
+        run: |
+          unset SPID3R_PATH
+          spid3r run studio.mt test
 ```
 
 ## Contributing
