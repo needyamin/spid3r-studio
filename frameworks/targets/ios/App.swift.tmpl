@@ -2,6 +2,9 @@
 // durable Application Support storage (A-46), native capabilities (A-05), and deep links (A-53).
 import Foundation
 import LocalAuthentication
+import NIOCore
+import NIOPosix
+import NIOSSH
 import Network
 import Photos
 import Security
@@ -61,6 +64,7 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
     private var pendingDeepLinks: [String] = []
     private let serviceId: String = Bundle.main.bundleIdentifier ?? "appstudio.default"
     private var lanServer: StudioLanServer?
+    private var pinggyTunnel: StudioPinggyTunnel?
     private var docController: UIDocumentInteractionController?
     private var pickerReqId: String = ""
     private var pickerCount: Int = 0
@@ -243,10 +247,20 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
             let token = (payload["token"] as? String) ?? UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased()
             startLanShare(reqId: reqId, preferredPort: port, token: String(token))
         case "lan_share_stop":
+            pinggyTunnel?.stop()
+            pinggyTunnel = nil
             lanServer?.stop()
             lanServer = nil
             UIApplication.shared.isIdleTimerDisabled = false
             sendCallback(id: reqId, payload: ["ok": true])
+        case "tunnel_start":
+            let port = (payload["port"] as? Int) ?? 8688
+            let token = (payload["token"] as? String) ?? UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased()
+            startPinggyTunnel(reqId: reqId, preferredPort: port, token: String(token))
+        case "tunnel_stop":
+            pinggyTunnel?.stop()
+            pinggyTunnel = nil
+            sendCallback(id: reqId, payload: ["ok": true, "message": "Public tunnel stopped"])
         case "ios_fs_list":
             let rel = (payload["path"] as? String) ?? ""
             sendCallback(id: reqId, payload: iosFsList(relPath: rel))
@@ -288,6 +302,18 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
             let paths = (payload["paths"] as? [String]) ?? []
             let move = (payload["move"] as? Bool) ?? false
             iosSaveToPhotos(reqId: reqId, paths: paths, move: move)
+        case "photos_list_albums":
+            iosPhotosListAlbums(reqId: reqId)
+        case "photos_list_assets":
+            let album = (payload["album"] as? String) ?? "recent"
+            let offset = (payload["offset"] as? Int) ?? 0
+            let limit = min((payload["limit"] as? Int) ?? 120, 300)
+            iosPhotosListAssets(reqId: reqId, album: album, offset: offset, limit: limit)
+        case "photos_export":
+            let ids = (payload["ids"] as? [String]) ?? []
+            let dest = (payload["dest_dir"] as? String) ?? ""
+            let move = (payload["move"] as? Bool) ?? false
+            iosPhotosExport(reqId: reqId, ids: ids, destDir: dest, move: move)
         case "ios_save_to_files":
             let paths = (payload["paths"] as? [String]) ?? []
             let move = (payload["move"] as? Bool) ?? false
@@ -770,6 +796,202 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
         return urls
     }
 
+    // MARK: - Photos library browse / copy / move (full library access)
+
+    private func photosReadAccess(_ done: @escaping @Sendable (Bool) -> Void) {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status == .authorized || status == .limited {
+            done(true)
+            return
+        }
+        PHPhotoLibrary.requestAuthorization(for: .readWrite) { s in
+            done(s == .authorized || s == .limited)
+        }
+    }
+
+    private func photosAlbumCollections() -> [(String, String, PHAssetCollection)] {
+        var out: [(String, String, PHAssetCollection)] = []
+        let smart = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .albumRegular, options: nil)
+        smart.enumerateObjects { c, _, _ in out.append((c.localIdentifier, c.localizedTitle ?? "Album", c)) }
+        let user = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
+        user.enumerateObjects { c, _, _ in out.append((c.localIdentifier, c.localizedTitle ?? "Album", c)) }
+        return out
+    }
+
+    private func iosPhotosListAlbums(reqId: String) {
+        photosReadAccess { [weak self] ok in
+            Task { @MainActor in
+                guard let self else { return }
+                guard ok else {
+                    self.sendCallback(id: reqId, payload: ["ok": false, "error": "Photos access denied. Enable FMSP -> Photos -> All Photos in iPhone Settings."])
+                    return
+                }
+                var albums: [[String: Any]] = [[
+                    "id": "recent", "title": "All Photos", "count": PHAsset.fetchAssets(with: nil).count,
+                ]]
+                for (id, title, coll) in self.photosAlbumCollections() {
+                    let opts = PHFetchOptions()
+                    opts.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d",
+                                                 PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+                    let count = PHAsset.fetchAssets(in: coll, options: opts).count
+                    if count > 0 {
+                        albums.append(["id": id, "title": title, "count": count])
+                    }
+                }
+                self.sendCallback(id: reqId, payload: ["ok": true, "albums": albums])
+            }
+        }
+    }
+
+    private func photosFetchResult(album: String) -> PHFetchResult<PHAsset> {
+        let opts = PHFetchOptions()
+        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        if album == "recent" || album.isEmpty {
+            return PHAsset.fetchAssets(with: opts)
+        }
+        let found = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [album], options: nil)
+        if let coll = found.firstObject {
+            return PHAsset.fetchAssets(in: coll, options: opts)
+        }
+        return PHAsset.fetchAssets(with: opts)
+    }
+
+    private func iosPhotosListAssets(reqId: String, album: String, offset: Int, limit: Int) {
+        photosReadAccess { [weak self] ok in
+            Task { @MainActor in
+                guard let self else { return }
+                guard ok else {
+                    self.sendCallback(id: reqId, payload: ["ok": false, "error": "Photos access denied."])
+                    return
+                }
+                let result = self.photosFetchResult(album: album)
+                let total = result.count
+                let start = max(0, min(offset, total))
+                let end = min(total, start + max(1, limit))
+                let mgr = PHImageManager.default()
+                let thumbOpts = PHImageRequestOptions()
+                thumbOpts.isSynchronous = true
+                thumbOpts.deliveryMode = .fastFormat
+                thumbOpts.resizeMode = .fast
+                var items: [[String: Any]] = []
+                if start < end {
+                    result.enumerateObjects(at: IndexSet(integersIn: start..<end), options: []) { asset, _, _ in
+                        var thumb = ""
+                        mgr.requestImage(for: asset, targetSize: CGSize(width: 160, height: 160),
+                                         contentMode: .aspectFill, options: thumbOpts) { img, _ in
+                            if let img, let data = img.jpegData(compressionQuality: 0.6) {
+                                thumb = "data:image/jpeg;base64,\(data.base64EncodedString())"
+                            }
+                        }
+                        items.append([
+                            "id": asset.localIdentifier,
+                            "kind": asset.mediaType == .video ? "video" : "image",
+                            "duration": asset.duration,
+                            "created": Int(asset.creationDate?.timeIntervalSince1970 ?? 0),
+                            "thumb_src": thumb,
+                        ])
+                    }
+                }
+                self.sendCallback(id: reqId, payload: [
+                    "ok": true, "total": total, "offset": start, "items": items,
+                ])
+            }
+        }
+    }
+
+    private func iosPhotosExport(reqId: String, ids: [String], destDir: String, move: Bool) {
+        guard let dest = safeIosURL(relPath: destDir) else {
+            sendCallback(id: reqId, payload: ["ok": false, "error": "invalid destination folder"])
+            return
+        }
+        guard !ids.isEmpty else {
+            sendCallback(id: reqId, payload: ["ok": false, "error": "No photos selected"])
+            return
+        }
+        photosReadAccess { [weak self] ok in
+            Task { @MainActor in
+                guard let self else { return }
+                guard ok else {
+                    self.sendCallback(id: reqId, payload: ["ok": false, "error": "Photos access denied."])
+                    return
+                }
+                do {
+                    let (copied, failed, deleted) = try await self.exportPhotosAssets(
+                        ids: ids, destTarget: dest.target, move: move
+                    )
+                    var msg: String
+                    if move && copied > 0 {
+                        msg = deleted
+                            ? "Moved \(copied) item(s) to FMSP" + (failed > 0 ? " (\(failed) failed)" : "")
+                            : "Copied \(copied) item(s) to FMSP. Deleting from Photos was not confirmed."
+                    } else {
+                        msg = "Copied \(copied) item(s) to FMSP" + (failed > 0 ? " (\(failed) failed)" : "")
+                    }
+                    self.sendCallback(id: reqId, payload: [
+                        "ok": copied > 0,
+                        "count": copied,
+                        "failed": failed,
+                        "message": msg,
+                        "error": copied == 0 ? "Could not copy the selected items from Photos" : "",
+                    ])
+                } catch {
+                    self.sendCallback(id: reqId, payload: ["ok": false, "error": error.localizedDescription])
+                }
+            }
+        }
+    }
+
+    // Runs via native async Photos APIs (no semaphores; Swift 6 safe).
+    private func exportPhotosAssets(ids: [String], destTarget: URL, move: Bool) async throws -> (copied: Int, failed: Int, deleted: Bool) {
+        let fm = FileManager.default
+        try fm.createDirectory(at: destTarget, withIntermediateDirectories: true)
+        let fetched = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        var assets: [PHAsset] = []
+        fetched.enumerateObjects { a, _, _ in assets.append(a) }
+        var written: [PHAsset] = []
+        var failed = 0
+        for asset in assets {
+            let resources = PHAssetResource.assetResources(for: asset)
+            guard let res = resources.first(where: { $0.type == .photo || $0.type == .video || $0.type == .fullSizePhoto || $0.type == .fullSizeVideo })
+                    ?? resources.first else {
+                failed += 1
+                continue
+            }
+            var name = res.originalFilename
+            var target = destTarget.appendingPathComponent(name)
+            var idx = 2
+            let base = (name as NSString).deletingPathExtension
+            let ext = (name as NSString).pathExtension
+            while fm.fileExists(atPath: target.path) {
+                name = ext.isEmpty ? "\(base)_\(idx)" : "\(base)_\(idx).\(ext)"
+                target = destTarget.appendingPathComponent(name)
+                idx += 1
+            }
+            let opts = PHAssetResourceRequestOptions()
+            opts.isNetworkAccessAllowed = true
+            do {
+                try await PHAssetResourceManager.default().writeData(for: res, toFile: target, options: opts)
+                written.append(asset)
+            } catch {
+                failed += 1
+                try? fm.removeItem(at: target)
+            }
+        }
+        var deleted = false
+        if move && !written.isEmpty {
+            let toDelete = written
+            do {
+                try await PHPhotoLibrary.shared().performChanges {
+                    PHAssetChangeRequest.deleteAssets(toDelete as NSFastEnumeration)
+                }
+                deleted = true
+            } catch {
+                deleted = false
+            }
+        }
+        return (written.count, failed, deleted)
+    }
+
     private func iosSaveToPhotos(reqId: String, paths: [String], move: Bool) {
         let urls = collectIosFileURLs(paths: paths)
         let imgExts: Set<String> = ["png", "jpg", "jpeg", "jfif", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff", "avif"]
@@ -973,6 +1195,76 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
         }
     }
 
+    private func startPinggyTunnel(reqId: String, preferredPort: Int, token: String) {
+        if let existing = pinggyTunnel, existing.isRunning, !existing.publicURL.isEmpty {
+            sendCallback(id: reqId, payload: [
+                "ok": true,
+                "url": existing.publicURL,
+                "link": "\(existing.publicURL)/?token=\(existing.token)",
+                "lan_link": lanServer?.link ?? "",
+                "port": lanServer?.boundPort ?? preferredPort,
+            ])
+            return
+        }
+        let beginTunnel: @MainActor (StudioLanServer) -> Void = { [weak self] srv in
+            guard let self else { return }
+            self.pinggyTunnel?.stop()
+            let t = StudioPinggyTunnel(localPort: srv.boundPort, token: srv.shareToken)
+            self.pinggyTunnel = t
+            t.start { [weak self] urlStr, errMsg in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if let u = urlStr, !u.isEmpty {
+                        UIApplication.shared.isIdleTimerDisabled = true
+                        self.sendCallback(id: reqId, payload: [
+                            "ok": true,
+                            "url": u,
+                            "link": "\(u)/?token=\(srv.shareToken)",
+                            "lan_link": srv.link,
+                            "port": srv.boundPort,
+                        ])
+                    } else {
+                        self.pinggyTunnel = nil
+                        self.sendCallback(id: reqId, payload: [
+                            "ok": false,
+                            "error": errMsg ?? "Failed to open Pinggy public tunnel",
+                        ])
+                    }
+                }
+            }
+        }
+
+        if let srv = lanServer, srv.isRunning {
+            beginTunnel(srv)
+            return
+        }
+        guard let shareRoot = fmspRootURL() else {
+            sendCallback(id: reqId, payload: ["ok": false, "error": "iOS Documents directory unavailable"])
+            return
+        }
+        let srv = StudioLanServer(rootURL: shareRoot, token: token) { [weak self] in
+            Task { @MainActor in
+                self?.notifyWebFSChanged()
+            }
+        }
+        self.lanServer = srv
+        srv.start(preferredPort: preferredPort) { [weak self] ok, errMsg in
+            Task { @MainActor in
+                guard let self else { return }
+                if ok {
+                    UIApplication.shared.isIdleTimerDisabled = true
+                    beginTunnel(srv)
+                } else {
+                    self.lanServer = nil
+                    self.sendCallback(id: reqId, payload: [
+                        "ok": false,
+                        "error": errMsg.isEmpty ? "Failed to start local share server" : errMsg,
+                    ])
+                }
+            }
+        }
+    }
+
     // MARK: - Share Sheet (A-05)
 
     private func presentShareSheet(title: String, text: String, urlStr: String) {
@@ -1093,7 +1385,7 @@ private final class StudioSchemeHandler: NSObject, WKURLSchemeHandler {
 
 private final class StudioLanServer: @unchecked Sendable {
     private let rootURL: URL
-    private let token: String
+    let shareToken: String
     private let onChange: @Sendable () -> Void
     private let queue = DispatchQueue(label: "sh.appstudio.lanshare", qos: .userInitiated)
     private var listener: NWListener?
@@ -1103,12 +1395,12 @@ private final class StudioLanServer: @unchecked Sendable {
     private(set) var hostIP: String = "127.0.0.1"
 
     var link: String {
-        return "http://\(hostIP):\(boundPort)/?token=\(token)"
+        return "http://\(hostIP):\(boundPort)/?token=\(shareToken)"
     }
 
     init(rootURL: URL, token: String, onChange: @escaping @Sendable () -> Void = {}) {
         self.rootURL = rootURL.resolvingSymlinksInPath().standardizedFileURL
-        self.token = token
+        self.shareToken = token
         self.onChange = onChange
     }
 
@@ -1323,13 +1615,13 @@ private final class StudioLanServer: @unchecked Sendable {
             query[item.name] = item.value ?? ""
         }
         let supplied = query["token"] ?? headers["x-fmsp-token"] ?? ""
-        if !token.isEmpty && supplied != token {
+        if !shareToken.isEmpty && supplied != shareToken {
             sendText(connection, status: 403, body: "Forbidden: invalid Wi-Fi Transfer token")
             return
         }
 
         if method == "GET" && (path == "/" || path == "/index.html") {
-            let html = Self.webFileManagerHTML(token: token)
+            let html = Self.webFileManagerHTML(token: shareToken)
             sendResponse(connection, status: 200, contentType: "text/html; charset=utf-8", body: Data(html.utf8))
             return
         }
@@ -1813,5 +2105,332 @@ private final class StudioLanServer: @unchecked Sendable {
         load('');
         </script></body></html>
         """
+    }
+}
+
+// MARK: - Native iOS Public SSH Reverse Tunnel (localhost.run Ed25519 via SwiftNIO SSH)
+
+private final class PinggyAcceptAllHostKeys: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
+    func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
+        validationCompletePromise.succeed(())
+    }
+}
+
+private final class PinggyUserAuth: NIOSSHClientUserAuthenticationDelegate, @unchecked Sendable {
+    private var triedNone = false
+
+    func nextAuthenticationType(
+        availableMethods: NIOSSHAvailableUserAuthenticationMethods,
+        nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
+    ) {
+        if !triedNone {
+            triedNone = true
+            nextChallengePromise.succeed(NIOSSHUserAuthenticationOffer(username: "nokey", serviceName: "", offer: .none))
+            return
+        }
+        nextChallengePromise.succeed(nil)
+    }
+}
+
+private final class PinggyPipelineErrorHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+
+    private let onError: @Sendable (String) -> Void
+
+    init(onError: @escaping @Sendable (String) -> Void) {
+        self.onError = onError
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        onError("Tunnel SSH error: \(error)")
+        context.close(promise: nil)
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        onError("Public tunnel connection closed")
+        context.fireChannelInactive()
+    }
+}
+
+private final class PinggySessionBannerHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = SSHChannelData
+    typealias OutboundOut = SSHChannelData
+
+    private var textBuffer = ""
+    private var delivered = false
+    private let onURL: @Sendable (String) -> Void
+
+    init(onURL: @escaping @Sendable (String) -> Void) {
+        self.onURL = onURL
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let msg = unwrapInboundIn(data)
+        if case .byteBuffer(var buf) = msg.data,
+           let chunk = buf.readString(length: buf.readableBytes) {
+            textBuffer += chunk
+            if textBuffer.count > 65536 {
+                textBuffer = String(textBuffer.suffix(32768))
+            }
+            if !delivered, let found = Self.extractPublicURL(textBuffer) {
+                delivered = true
+                onURL(found)
+            }
+        }
+    }
+
+    private static func extractPublicURL(_ raw: String) -> String? {
+        var idx = raw.startIndex
+        while let r = raw.range(of: "https://", range: idx..<raw.endIndex) {
+            var end = r.upperBound
+            while end < raw.endIndex {
+                let ch = raw[end]
+                if ch.isLetter || ch.isNumber || ch == "." || ch == "-" {
+                    end = raw.index(after: end)
+                } else {
+                    break
+                }
+            }
+            let cand = String(raw[r.lowerBound..<end])
+            let low = cand.lowercased()
+            let host = String(low.dropFirst(8))
+            let isLhr = host.contains(".lhr.")
+            let isSubLhr = host.hasSuffix(".localhost.run") && host != "admin.localhost.run"
+            if isLhr || isSubLhr {
+                return cand
+            }
+            idx = end
+        }
+        return nil
+    }
+}
+
+private final class PinggyReverseBridgeHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = SSHChannelData
+    typealias OutboundOut = SSHChannelData
+
+    private let localPort: Int
+    private var localChannel: Channel?
+    private var sshContext: ChannelHandlerContext?
+    private var pendingOutbound: [ByteBuffer] = []
+    private var closed = false
+
+    init(localPort: Int) {
+        self.localPort = localPort
+    }
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        self.sshContext = context
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        self.sshContext = context
+        let sshCh = context.channel
+        let loop = context.eventLoop
+        let bootstrap = ClientBootstrap(group: loop)
+            .channelInitializer { localCh in
+                let fwd = PinggyLocalToSSHHandler(sshChannel: sshCh)
+                return localCh.pipeline.addHandler(fwd)
+            }
+        bootstrap.connect(host: "127.0.0.1", port: localPort).whenComplete { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let lch):
+                if self.closed {
+                    lch.close(promise: nil)
+                    return
+                }
+                self.localChannel = lch
+                if !self.pendingOutbound.isEmpty {
+                    for buf in self.pendingOutbound {
+                        lch.write(buf, promise: nil)
+                    }
+                    self.pendingOutbound.removeAll()
+                    lch.flush()
+                }
+            case .failure:
+                self.closed = true
+                sshCh.close(promise: nil)
+            }
+        }
+        context.fireChannelActive()
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let msg = unwrapInboundIn(data)
+        if case .byteBuffer(let buf) = msg.data {
+            if let lch = localChannel {
+                lch.writeAndFlush(buf, promise: nil)
+            } else if !closed {
+                pendingOutbound.append(buf)
+            }
+        }
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        closed = true
+        pendingOutbound.removeAll()
+        localChannel?.close(promise: nil)
+        localChannel = nil
+        context.fireChannelInactive()
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        closed = true
+        pendingOutbound.removeAll()
+        localChannel?.close(promise: nil)
+        context.close(promise: nil)
+    }
+}
+
+private final class PinggyLocalToSSHHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+
+    private let sshChannel: Channel
+
+    init(sshChannel: Channel) {
+        self.sshChannel = sshChannel
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let buf = unwrapInboundIn(data)
+        let msg = SSHChannelData(type: .channel, data: .byteBuffer(buf))
+        sshChannel.writeAndFlush(msg, promise: nil)
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        sshChannel.close(promise: nil)
+        context.fireChannelInactive()
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        sshChannel.close(promise: nil)
+        context.close(promise: nil)
+    }
+}
+
+private final class StudioPinggyTunnel: @unchecked Sendable {
+    private let localPort: Int
+    let token: String
+    private let lock = NSLock()
+    private var group: MultiThreadedEventLoopGroup?
+    private var mainChannel: Channel?
+    private var settled = false
+    private(set) var isRunning = false
+    private(set) var publicURL = ""
+
+    init(localPort: Int, token: String) {
+        self.localPort = localPort
+        self.token = token
+    }
+
+    func start(completion: @escaping @Sendable (String?, String?) -> Void) {
+        let grp = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        self.group = grp
+        let lp = self.localPort
+
+        let finish: @Sendable (String?, String?) -> Void = { [weak self] url, err in
+            guard let self else { return }
+            self.lock.lock()
+            if self.settled {
+                self.lock.unlock()
+                return
+            }
+            self.settled = true
+            if let u = url {
+                self.publicURL = u
+                self.isRunning = true
+            }
+            self.lock.unlock()
+            completion(url, err)
+        }
+
+        let bootstrap = ClientBootstrap(group: grp)
+            .channelOption(ChannelOptions.socketOption(.so_keepalive), value: 1)
+            .channelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    let config = SSHClientConfiguration(
+                        userAuthDelegate: PinggyUserAuth(),
+                        serverAuthDelegate: PinggyAcceptAllHostKeys()
+                    )
+                    let ssh = NIOSSHHandler(
+                        role: .client(config),
+                        allocator: channel.allocator,
+                        inboundChildChannelInitializer: { childChannel, channelType in
+                            switch channelType {
+                            case .forwardedTCPIP:
+                                return childChannel.pipeline.addHandler(PinggyReverseBridgeHandler(localPort: lp))
+                            default:
+                                return childChannel.eventLoop.makeSucceededVoidFuture()
+                            }
+                        }
+                    )
+                    try channel.pipeline.syncOperations.addHandler(ssh)
+                    try channel.pipeline.syncOperations.addHandler(PinggyPipelineErrorHandler { errMsg in
+                        finish(nil, errMsg)
+                    })
+                }
+            }
+            .connectTimeout(.seconds(15))
+
+        bootstrap.connect(host: "localhost.run", port: 22).whenComplete { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let err):
+                self.stop()
+                finish(nil, "Cannot reach localhost.run: \(err.localizedDescription)")
+            case .success(let channel):
+                self.mainChannel = channel
+                channel.pipeline.handler(type: NIOSSHHandler.self).whenComplete { hRes in
+                    switch hRes {
+                    case .failure(let err):
+                        self.stop()
+                        finish(nil, err.localizedDescription)
+                    case .success(let ssh):
+                        let fwdPromise = channel.eventLoop.makePromise(of: GlobalRequest.TCPForwardingResponse?.self)
+                        ssh.sendTCPForwardingRequest(.listen(host: "", port: 80), promise: fwdPromise)
+                        fwdPromise.futureResult.whenFailure { err in
+                            self.stop()
+                            finish(nil, "Public tunnel forwarding rejected: \(err.localizedDescription)")
+                        }
+                        let sesPromise = channel.eventLoop.makePromise(of: Channel.self)
+                        ssh.createChannel(sesPromise, channelType: .session) { sch, _ in
+                            sch.pipeline.addHandler(PinggySessionBannerHandler { url in
+                                finish(url, nil)
+                            })
+                        }
+                        sesPromise.futureResult.whenComplete { sRes in
+                            switch sRes {
+                            case .failure(let err):
+                                self.stop()
+                                finish(nil, "Public tunnel session failed: \(err.localizedDescription)")
+                            case .success(let sch):
+                                sch.triggerUserOutboundEvent(
+                                    SSHChannelRequestEvent.ExecRequest(command: "--output json", wantReply: true),
+                                    promise: nil
+                                )
+                            }
+                        }
+                    }
+                }
+                channel.eventLoop.scheduleTask(in: .seconds(18)) {
+                    finish(nil, "Timed out waiting for public tunnel URL")
+                }
+            }
+        }
+    }
+
+    func stop() {
+        lock.lock()
+        isRunning = false
+        publicURL = ""
+        let ch = mainChannel
+        let grp = group
+        mainChannel = nil
+        group = nil
+        lock.unlock()
+        ch?.close(promise: nil)
+        grp?.shutdownGracefully { _ in }
     }
 }

@@ -62,7 +62,7 @@ public fn build(
     "-o", out_bin,
     "--release",
     "--bytecode", bc,
-    "--embed", host_abs,
+    "--staging", host_abs,
     "--bundle-runtime",
     "--product-name", name,
     "--version", ver,

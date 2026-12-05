@@ -10,7 +10,7 @@ import "Util" as U;
 import "Cookies" as cookies;
 
 let host_allowlist = [];
-let active_native_requests = 0;
+let active_native_requests = atomic_int(0);
 let active_cookie_jar = null;
 
 /// Attach a shared CookieJar for outbound Cookie injection and Set-Cookie ingestion.
@@ -86,7 +86,7 @@ public fn allowed_hosts() -> list {
 
 /// Number of in-flight native background HTTP worker requests (A-41).
 public fn active_requests() -> int {
-    return active_native_requests;
+    return active_native_requests.load();
 }
 
 fn extract_http_host(low_url: string) -> string {
@@ -626,7 +626,7 @@ public fn request_async(method: string, url: string, headers: map = {
     let hdrs = U.deep_copy(headers);
     let b_str = body;
     let cb_ref = cb;
-    active_native_requests += 1;
+    active_native_requests.fetch_add(1);
     appkit.set_bg_busy(true);
     spawn fn() {
         let res = request(m_up, clean_url, hdrs, b_str);
@@ -653,9 +653,9 @@ public fn request_async(method: string, url: string, headers: map = {
         } catch (e) {
             appkit.report_error("http:" + req_id, string(e), "E_HTTP_CALLBACK", false);
         }
-        active_native_requests -= 1;
-        if active_native_requests <= 0 {
-            active_native_requests = 0;
+        let remaining = active_native_requests.fetch_sub(1) - 1;
+        if remaining <= 0 {
+            active_native_requests.store(0);
             appkit.set_bg_busy(false);
         }
         appkit.request_render();

@@ -148,23 +148,45 @@ fn exec_xtool_capture(cwd_win: string, x_args: list) -> map {
     // write to — the build hangs forever with no output. Closing stdin makes
     // those prompts fail immediately so we can report an auth error instead.
     let no_stdin = " < /dev/null";
+    let stage_prep = "";
+    let stage_post = "";
+    if dir_s.starts_with("/mnt/") and x_args.len() > 0 and string(x_args[0]) == "dev" {
+        stage_prep = "SRC=" + sh_quote(dir_s) + "; "
+        + "KEY=$(printf '%s' \"$SRC\" | sha256sum | cut -c1-12); "
+        + "STAGE=\"$HOME/.cache/appstudio-xtool/$KEY\"; "
+        + "mkdir -p \"$STAGE\"; "
+        + "rm -rf \"$STAGE/Sources\" \"$STAGE/Assets.xcassets\" \"$STAGE/xtool\"; "
+        + "cp -a \"$SRC/Sources\" \"$SRC/Assets.xcassets\" \"$SRC/Package.swift\" \"$SRC/Info.plist\" \"$SRC/LaunchScreen.storyboard\" \"$SRC/Entitlements.plist\" \"$SRC/xtool.yml\" \"$STAGE/\"; "
+        + "[ -f \"$SRC/icon.png\" ] && cp -a \"$SRC/icon.png\" \"$STAGE/\"; "
+        + "[ -f \"$SRC/Package.resolved\" ] && [ ! -f \"$STAGE/Package.resolved\" ] && cp -a \"$SRC/Package.resolved\" \"$STAGE/\"; "
+        + "cd \"$STAGE\" && ";
+        stage_post = "; RC=$?; "
+        + "if [ -d \"$STAGE/xtool\" ]; then mkdir -p \"$SRC/xtool\" && cp -a \"$STAGE/xtool/.\" \"$SRC/xtool/\"; fi; "
+        + "if [ -f \"$STAGE/Package.resolved\" ]; then cp -a \"$STAGE/Package.resolved\" \"$SRC/\"; fi; "
+        + "exit $RC";
+    }
+    let cd_prefix = if stage_prep != "" {
+        stage_prep
+    } else {
+        "cd " + sh_quote(dir_s) + " && "
+    };
     if spec.starts_with("wsl-appimage:") {
         let wbin = spec.slice(13, spec.len());
         return run_bash(
-            "cd " + sh_quote(dir_s) + " && APPIMAGE_EXTRACT_AND_RUN=1 " + sh_quote(wbin) + args_s
-            + no_stdin
+            cd_prefix + "APPIMAGE_EXTRACT_AND_RUN=1 " + sh_quote(wbin) + args_s
+            + no_stdin + stage_post
         );
     }
     if spec.starts_with("local-appimage:") {
         let lbin = spec.slice(15, spec.len());
         return run_bash(
-            "cd " + sh_quote(dir_s) + " && APPIMAGE_EXTRACT_AND_RUN=1 " + sh_quote(lbin) + args_s
-            + no_stdin
+            cd_prefix + "APPIMAGE_EXTRACT_AND_RUN=1 " + sh_quote(lbin) + args_s
+            + no_stdin + stage_post
         );
     }
     let cmd_path = spec.slice(4, spec.len());
     return run_bash(
-        "cd " + sh_quote(dir_s) + " && " + sh_quote(cmd_path) + args_s + no_stdin
+        cd_prefix + sh_quote(cmd_path) + args_s + no_stdin + stage_post
     );
 }
 

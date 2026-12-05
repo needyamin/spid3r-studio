@@ -161,7 +161,7 @@ fn main() -> int {
     // ---------- Components + Render ----------
     let n = ui.page([ui.navbar("Title"), ui.text("hello <x>", "title"), ui.button("Tap", "do_thing"), ui.row([ui.text("a"), ui.text("b")], {
         "gap": 8
-    }), ui.toggle(true, "flip"), ui.list([{
+    }), ui.toggle(true, "flip"), ui.data_list([{
         "title": "one"
     }, {
         "title": "two"
@@ -414,7 +414,7 @@ fn main() -> int {
         txt_default.contains("class=\"body\"") and not txt_default.contains("body body"),
         "text_html no duplicate body class"
     );
-    let list_notitle = render.node_html(ui.list([{
+    let list_notitle = render.node_html(ui.data_list([{
         "subtitle": "sub only"
     }
     ]));
@@ -650,7 +650,7 @@ public fn SubPage() -> map {
         "key": "k-1"
     })]));
     check_ok(keyed.contains("data-key=\"k-1\""), "render emits data-key attribute");
-    let keyed_list = render.node_html(ui.list([{
+    let keyed_list = render.node_html(ui.data_list([{
         "title": "Alpha", "key": "row-a"
     }
     ]));

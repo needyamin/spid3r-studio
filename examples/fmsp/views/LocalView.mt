@@ -27,6 +27,11 @@ public fn LocalView() -> map {
     let share_link = string(state.get_or("share_link", ""));
     let tunnel_link = string(state.get_or("tunnel_link", ""));
     let tunnel_busy = state.get_or("tunnel_loading", false) == true;
+    let is_mobile = state.get_or("ios_fs_active", false) == true;
+    let tunnel_label = if is_mobile {
+        "Public Tunnel" } else {
+        "Cloudflare Tunnel"
+    };
     let clip_path = string(state.get_or("clip_path", ""));
     let clip_paths = state.get_list("clip_paths");
     let clip_mode = string(state.get_or("clip_mode", ""));
@@ -191,7 +196,7 @@ public fn LocalView() -> map {
             "share_stop" } else {
             "share_start"
         }, "", share_link != ""),
-        side_item("🌐", "Cloudflare Tunnel", if tunnel_link != "" {
+        side_item("🌐", tunnel_label, if tunnel_link != "" {
             "Live"
         } elif tunnel_busy {
             "…"
@@ -227,7 +232,7 @@ public fn LocalView() -> map {
     if tunnel_link != "" {
         left_kids.push(
             ui.card([
-                ui.text("Cloudflare Tunnel Live", "title"),
+                ui.text(tunnel_label + " Live", "title"),
                 ui.text(tunnel_link, "mono"),
                 ui.row([
                     ui.button("Open", "tunnel_open", "primary"),
@@ -243,7 +248,7 @@ public fn LocalView() -> map {
     } elif tunnel_busy {
         left_kids.push(
             ui.card([
-                ui.spinner(18, "Opening Cloudflare Tunnel…"),
+                ui.spinner(18, "Opening " + tunnel_label + "…"),
             ], {
                 "padding": 10
             })
@@ -328,6 +333,10 @@ public fn LocalView() -> map {
         ui.button("+ New", "quick_open", "primary", {
             "cls": "fmsp-pill fmsp-pill-active",
             "aria_label": "Create new folder or document"
+        }),
+        ui.button("🖼 Photos", "photos_open", "secondary", {
+            "cls": "fmsp-pill",
+            "aria_label": "Browse iPhone Photos library"
         }),
         ui.button(if select_mode {
             "Done" } else {
@@ -662,6 +671,10 @@ public fn LocalView() -> map {
                 "onDismiss": "sel_photos_close"
             })
         );
+    }
+
+    if state.get_or("photos_browser_open", false) == true {
+        page_kids.push(build_photos_panel());
     }
 
     if state.get_or("files_sheet_open", false) == true {
@@ -1098,6 +1111,91 @@ fn thumb_for(e: map) -> string {
         return string(e["thumb_src"]);
     }
     return "";
+}
+
+fn is_picked(sel: list, id: string) -> bool {
+    for s in sel {
+        if string(s) == id {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Full Photos library browser: album chips, thumbnail grid with multi-select,
+// and Copy / Move into the current FMSP folder.
+fn build_photos_panel() -> map {
+    let albums = state.get_list("photos_albums");
+    let items = state.get_list("photos_items");
+    let sel = state.get_list("photos_selected");
+    let cur_album = string(state.get_or("photos_album", "recent"));
+    let loading = state.get_or("photos_loading", false) == true;
+    let sel_n = sel.len();
+
+    let chips = [];
+    for a in albums {
+        let aid = string(a["id"]);
+        let active = aid == cur_album;
+        chips.push(ui.button(string(a["title"]) + " (" + string(a["count"]) + ")", "photos_pick_album", if active { "primary" } else { "secondary" }, {
+            "arg": aid
+        }));
+    }
+
+    let cells = [];
+    for it in items {
+        let id = string(it["id"]);
+        let picked = is_picked(sel, id);
+        let is_video = string(it["kind"]) == "video";
+        let src = string(it["thumb_src"]);
+        let cell_kids = [];
+        if src != "" {
+            cell_kids.push(ui.image(src, {
+                "cls": "fmsp-photo-img", "alt": "Photo"
+            }));
+        } else {
+            cell_kids.push(ui.text(if is_video { "🎬" } else { "🖼" }, "body"));
+        }
+        if is_video {
+            cell_kids.push(ui.text("▶", "caption"));
+        }
+        if picked {
+            cell_kids.push(ui.text("✓", "title"));
+        }
+        cells.push(ui.button("", "photos_toggle", "ghost", {
+            "arg": id,
+            "cls": if picked { "fmsp-photo-cell fmsp-photo-picked" } else { "fmsp-photo-cell" },
+        }));
+    }
+
+    let body = if loading {
+        [ui.text("Loading your Photos library…", "muted")]
+    } else if items.len() == 0 {
+        [ui.text("No photos or videos in this album.", "muted")]
+    } else {
+        [ui.column(cells, {
+            "cls": "fmsp-photo-grid", "gap": 4
+        })]
+    };
+
+    let dest = string(state.get_or("local_path", "FMSP"));
+    return ui.sheet([
+        ui.row([
+            ui.column([
+                ui.text("Photos", "title"),
+                ui.text("Copy or move to " + dest, "mono"),
+            ], { "cls": "grow" }),
+            ui.button("Done", "photos_close", "ghost"),
+        ], { "gap": 8 }),
+        ui.row(chips, { "cls": "fmsp-photo-albums", "gap": 6 }),
+        ui.column(body, { "cls": "fmsp-photo-body", "gap": 6 }),
+        ui.text(string(sel_n) + " selected", "caption"),
+        ui.row([
+            ui.button("📋 Copy to Files", "photos_import", "secondary", { "arg": "copy" }),
+            ui.button("📂 Move to Files", "photos_import", "primary", { "arg": "move" }),
+        ], { "gap": 8 }),
+    ], {
+        "onDismiss": "photos_close"
+    });
 }
 
 fn search_row(placeholder: string, event: string, value: string) -> map {

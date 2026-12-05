@@ -316,7 +316,7 @@ public fn listtile(
 
 /// Data list. renderItem(item, index) -> node; when omitted, items that are maps
 /// render as listtiles (using "title"/"subtitle" keys), strings render as tiles too.
-public fn list(items: list, renderItem = null, props: map = {
+public fn data_list(items: list, renderItem = null, props: map = {
 }) -> map {
     return node("list", merge_props({
         "items": items, "renderItem": renderItem

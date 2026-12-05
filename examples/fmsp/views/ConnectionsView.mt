@@ -88,9 +88,14 @@ public fn ConnectionsView() -> map {
         }));
     }
 
-    // Free Cloudflare Quick Tunnel (Worldwide HTTPS transfer link)
+    // Free Worldwide HTTPS Tunnel (Cloudflare Quick Tunnel on Desktop, Pinggy on iOS/Android)
     let tunnel_link = string(state.get_or("tunnel_link", ""));
     let tunnel_busy = state.get_or("tunnel_loading", false) == true;
+    let is_mobile = state.get_or("ios_fs_active", false) == true;
+    let tunnel_title = if is_mobile {
+        "Public Tunnel (Worldwide)" } else {
+        "Cloudflare Tunnel (Worldwide)"
+    };
     let tunnel_status = if tunnel_link != "" {
         "Public Live"
     } elif tunnel_busy {
@@ -98,11 +103,16 @@ public fn ConnectionsView() -> map {
     } else {
         "Free Quick Tunnel"
     };
-    kids.push(section_head("Cloudflare Tunnel (Worldwide)", tunnel_status));
+    kids.push(section_head(tunnel_title, tunnel_status));
+    let busy_msg = if is_mobile {
+        "Opening free public HTTPS tunnel so anyone worldwide can transfer files…"
+    } else {
+        "Establishing secure *.trycloudflare.com link (downloads cloudflared on first run)…"
+    };
     let cf_sub = if tunnel_link != "" {
         tunnel_link
     } elif tunnel_busy {
-        "Establishing secure *.trycloudflare.com link (downloads cloudflared on first run)…"
+        busy_msg
     } else {
         "Open a free public link so anyone worldwide can upload & download files"
     };
@@ -140,7 +150,10 @@ public fn ConnectionsView() -> map {
     } elif tunnel_busy {
         kids.push(ui.card([
             cf_row,
-            ui.spinner(20, "Opening Cloudflare Tunnel…"),
+            ui.spinner(20, if is_mobile {
+                "Opening Public Tunnel…" } else {
+                "Opening Cloudflare Tunnel…"
+            }),
         ], {
             "padding": 14
         }));

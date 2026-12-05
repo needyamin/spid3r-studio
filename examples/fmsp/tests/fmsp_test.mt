@@ -18,6 +18,7 @@ import "services/FmspService" as fmsp_svc;
 import "views/ConnectionsView" as conn_view;
 import "views/LocalView" as local_view;
 import "views/BrowserView" as browser_view;
+import "controllers/FmspController" as fmsp_ctrl;
 import "app" as appdef;
 
 let pass_n = 0;
@@ -411,7 +412,7 @@ fn main() -> int {
         "local_cut_clip", "local_paste", "local_zip", "local_unzip",
         "local_open_system", "local_fav_toggle", "viewer_close", "viewer_toggle_mode",
         "editor_discard", "editor_keep", "editor_leave_discard", "editor_leave_cancel",
-        "quick_exec", "share_start", "tunnel_start", "tunnel_open", "tunnel_copy", "tunnel_stop", "remote_upload", "conn_save"
+        "quick_exec", "share_start", "tunnel_start", "tunnel_open", "tunnel_copy", "tunnel_stop", "tunnel_native_started", "tunnel_native_stopped", "remote_upload", "conn_save"
     ];
     for name in required {
         check(br.has_named(string(name)), "handler registered: " + string(name));
@@ -419,6 +420,27 @@ fn main() -> int {
     check(
         state.get_or("local_ok", false) == true,
         "boot loads the initial local listing"
+    );
+
+    // 9. Mobile native tunnel bridge callback handling (success + error + stop)
+    fmsp_ctrl.on_tunnel_native_started({"arg": "{\"ok\":true,\"url\":\"https://abc123.run.pinggy-free.link\",\"link\":\"https://abc123.run.pinggy-free.link/?token=tok1\",\"lan_link\":\"http://192.168.1.5:8688/?token=tok1\",\"port\":8688}"});
+    check(
+        string(state.get_or("tunnel_link", "")) == "https://abc123.run.pinggy-free.link/?token=tok1",
+        "on_tunnel_native_started sets public tunnel_link"
+    );
+    check(
+        string(state.get_or("share_link", "")) == "http://192.168.1.5:8688/?token=tok1",
+        "on_tunnel_native_started populates LAN share_link when previously inactive"
+    );
+    fmsp_ctrl.on_tunnel_native_stopped({});
+    check(
+        string(state.get_or("tunnel_link", "")) == "" and state.get_or("tunnel_loading", false) == false,
+        "on_tunnel_native_stopped clears tunnel state"
+    );
+    fmsp_ctrl.on_tunnel_native_started({"arg": "{\"ok\":false,\"error\":\"network down\"}"});
+    check(
+        string(state.get_or("tunnel_link", "")) == "" and state.get_or("tunnel_loading", false) == false,
+        "on_tunnel_native_started failure clears tunnel_loading cleanly"
     );
 
     // Clean temporary storage created by wasm_run

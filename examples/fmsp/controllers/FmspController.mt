@@ -929,6 +929,8 @@ public fn on_share_stop(_ev) {
         state.drop("share_port");
         state.drop("share_dir");
         state.drop("share_nonce");
+        state.drop("tunnel_link");
+        state.drop("tunnel_loading");
         toast("Sharing stopped", "success");
         sync_state();
         return;
@@ -953,7 +955,7 @@ public fn on_share_stop(_ev) {
 public fn on_tunnel_start(_ev) {
     state.drop("sidebar_open");
     if state.get_or("tunnel_loading", false) == true {
-        toast("Cloudflare Tunnel is starting…", "info");
+        toast("Public Tunnel is starting…", "info");
         return;
     }
     let existing = string(state.get_or("tunnel_link", ""));
@@ -965,7 +967,19 @@ public fn on_tunnel_start(_ev) {
         return;
     }
     if active_svc != null and not active_svc.has_native_fs() {
-        toast("Cloudflare Tunnel runs from Desktop FMSP (Windows/macOS/Linux). On phone, use Wi-Fi Transfer above.", "info");
+        let nonce = string(state.get_or("share_nonce", ""));
+        if nonce == "" {
+            nonce = br.session_nonce();
+            state.set("share_nonce", nonce);
+        }
+        state.set("tunnel_loading", true);
+        toast("Starting worldwide public HTTPS tunnel…", "info");
+        sync_state();
+        ios_native_call(
+            "tunnel_start",
+            json_write({"port": SHARE_PORT, "token": nonce}),
+            "tunnel_native_started"
+        );
         return;
     }
 
@@ -1023,6 +1037,60 @@ public fn on_tunnel_start(_ev) {
     });
 }
 
+public fn on_tunnel_native_started(ev) {
+    state.drop("tunnel_loading");
+    let raw = "";
+    if ev != null and type_of(ev) == "map" and ev.has("arg") {
+        raw = string(ev["arg"]);
+    }
+    if raw == "" {
+        toast("Public tunnel failed to start", "danger");
+        sync_state();
+        return;
+    }
+    let info = null;
+    try {
+        info = json_parse(raw);
+    } catch (_e) {
+        let _ = _e;
+        toast("Public tunnel returned invalid response", "danger");
+        sync_state();
+        return;
+    }
+    if type_of(info) != "map" or not info.has("ok") or info["ok"] != true {
+        let err = if type_of(info) == "map" and info.has("error") {
+            string(info["error"])
+        } else {
+            "Public tunnel failed to start"
+        };
+        toast(err, "danger");
+        sync_state();
+        return;
+    }
+    let tlink = string(info["link"]);
+    state.set("tunnel_link", tlink);
+    if info.has("lan_link") and string(info["lan_link"]) != "" and string(state.get_or("share_link", "")) == "" {
+        state.set("share_link", string(info["lan_link"]));
+        let default_port = SHARE_PORT;
+        let port = if info.has("port") {
+            string(info["port"])
+        } else {
+            string(default_port)
+        };
+        state.set("share_port", port);
+        state.set("share_dir", "ios://Documents/FMSP");
+    }
+    toast("Public Tunnel live worldwide: " + tlink, "success");
+    ios_native_call("ios_fs_list", json_write({"path": ""}), "ios_fs_listed");
+    sync_state();
+}
+
+public fn on_tunnel_native_stopped(_ev) {
+    state.drop("tunnel_link");
+    state.drop("tunnel_loading");
+    sync_state();
+}
+
 public fn on_tunnel_open(_ev) {
     let link = string(state.get_or("tunnel_link", ""));
     if link == "" {
@@ -1045,6 +1113,14 @@ public fn on_tunnel_copy(_ev) {
 }
 
 public fn on_tunnel_stop(_ev) {
+    if active_svc != null and not active_svc.has_native_fs() {
+        ios_native_call("tunnel_stop", "{}", "tunnel_native_stopped");
+        state.drop("tunnel_link");
+        state.drop("tunnel_loading");
+        toast("Public Tunnel stopped", "success");
+        sync_state();
+        return;
+    }
     let pid = string(state.get_or("tunnel_pid", ""));
     let _ = share.stop_cloudflare_tunnel(cfg.data_dir(), pid);
     state.drop("tunnel_link");
@@ -2245,6 +2321,98 @@ public fn on_editor_discard(_ev) {
 
 public fn on_editor_keep(_ev) {
     state.drop("confirm_editor_close");
+}
+
+// ---------------------------------------------------------------------
+// Photos library browser (full library access, iPhone)
+// ---------------------------------------------------------------------
+
+public fn on_photos_open(_ev) {
+    if not (state.get_or("ios_fs_active", false) == true) {
+        toast("Photos browser is available on iPhone only", "info");
+        return;
+    }
+    state.set("photos_browser_open", true);
+    state.set("photos_selected", []);
+    state.set("photos_album", "recent");
+    state.set("photos_loading", true);
+    ios_native_call("photos_list_albums", "{}", "photos_albums_loaded");
+    ios_native_call("photos_list_assets", json_write({"album": "recent", "offset": 0, "limit": 120}), "photos_assets_loaded");
+}
+
+public fn on_photos_close(_ev) {
+    state.drop("photos_browser_open");
+    state.drop("photos_selected");
+    state.drop("photos_items");
+    state.drop("photos_albums");
+}
+
+public fn on_photos_albums_loaded(ev) {
+    let info = parse_ios_arg(ev);
+    if info == null or not info.has("ok") or info["ok"] != true {
+        let err = if info != null and info.has("error") { string(info["error"]) } else { "Could not read Photos" };
+        toast(err, "danger");
+        return;
+    }
+    state.set("photos_albums", info["albums"]);
+}
+
+public fn on_photos_pick_album(ev) {
+    let album = arg_of(ev);
+    if album == "" {
+        return;
+    }
+    state.set("photos_album", album);
+    state.set("photos_selected", []);
+    state.set("photos_loading", true);
+    ios_native_call("photos_list_assets", json_write({"album": album, "offset": 0, "limit": 120}), "photos_assets_loaded");
+}
+
+public fn on_photos_assets_loaded(ev) {
+    let info = parse_ios_arg(ev);
+    state.set("photos_loading", false);
+    if info == null or not info.has("ok") or info["ok"] != true {
+        let err = if info != null and info.has("error") { string(info["error"]) } else { "Could not load photos" };
+        toast(err, "danger");
+        return;
+    }
+    state.set("photos_items", info["items"]);
+    state.set("photos_total", info["total"]);
+}
+
+public fn on_photos_toggle(ev) {
+    let id = arg_of(ev);
+    if id == "" {
+        return;
+    }
+    let sel = state.get_list("photos_selected");
+    let next = [];
+    let found = false;
+    for s in sel {
+        if string(s) == id {
+            found = true;
+        } else {
+            next.push(s);
+        }
+    }
+    if not found {
+        next.push(id);
+    }
+    state.set("photos_selected", next);
+}
+
+// Copy (or move) the selected library items into the current FMSP folder.
+public fn on_photos_import(ev) {
+    let mode = arg_of(ev);
+    let ids = state.get_list("photos_selected");
+    if ids.len() == 0 {
+        toast("Select photos or videos first", "info");
+        return;
+    }
+    let dest = string(state.get_or("local_path", "FMSP"));
+    let is_move = mode == "move";
+    state.drop("photos_selected");
+    ios_native_call("photos_export", json_write({"ids": ids, "dest_dir": dest, "move": is_move}), "ios_fs_op_done");
 }
 
 // ---------------------------------------------------------------------

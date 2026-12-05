@@ -23,6 +23,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.core.content.FileProvider
 import androidx.webkit.WebViewAssetLoader
+import com.jcraft.jsch.ChannelShell
+import com.jcraft.jsch.JSch
+import com.jcraft.jsch.Session
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -173,6 +176,7 @@ private class StudioNativeBridge(
     private val prefsName = "appstudio_secure_prefs"
     private val executor = Executors.newCachedThreadPool()
     private var lanServer: StudioAndroidLanServer? = null
+    private var pinggyTunnel: StudioAndroidPinggyTunnel? = null
 
     private fun getOrCreateKey(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore")
@@ -370,9 +374,20 @@ private class StudioNativeBridge(
                         payload.optString("token", UUID.randomUUID().toString().replace("-", "").take(16))
                     )
                     "lan_share_stop" -> {
+                        pinggyTunnel?.stop()
+                        pinggyTunnel = null
                         lanServer?.stop()
                         lanServer = null
                         JSONObject().put("ok", true).put("message", "Wi-Fi Transfer stopped")
+                    }
+                    "tunnel_start" -> startPinggyTunnel(
+                        payload.optInt("port", 8688),
+                        payload.optString("token", UUID.randomUUID().toString().replace("-", "").take(16))
+                    )
+                    "tunnel_stop" -> {
+                        pinggyTunnel?.stop()
+                        pinggyTunnel = null
+                        JSONObject().put("ok", true).put("message", "Public tunnel stopped")
                     }
                     else -> JSONObject().put("ok", false).put("error", "unknown native action: $action")
                 }
@@ -864,6 +879,43 @@ private class StudioNativeBridge(
         }
     }
 
+    private fun startPinggyTunnel(preferredPort: Int, token: String): JSONObject {
+        pinggyTunnel?.let { existing ->
+            if (existing.running && existing.publicURL.isNotEmpty()) {
+                return JSONObject()
+                    .put("ok", true)
+                    .put("url", existing.publicURL)
+                    .put("link", "${existing.publicURL}/?token=${existing.token}")
+                    .put("lan_link", lanServer?.link ?: "")
+                    .put("port", lanServer?.boundPort ?: preferredPort)
+            }
+        }
+        var srv = lanServer
+        if (srv == null || !srv.running) {
+            val candidate = StudioAndroidLanServer(fmspRootDir(), token) { notifyWebFSChanged() }
+            if (!candidate.start(preferredPort)) {
+                return JSONObject().put("ok", false).put("error", "Failed to start local share server")
+            }
+            lanServer = candidate
+            srv = candidate
+        }
+        pinggyTunnel?.stop()
+        val tunnel = StudioAndroidPinggyTunnel(srv.boundPort, srv.shareToken)
+        val err = tunnel.start()
+        return if (err == null && tunnel.publicURL.isNotEmpty()) {
+            pinggyTunnel = tunnel
+            JSONObject()
+                .put("ok", true)
+                .put("url", tunnel.publicURL)
+                .put("link", "${tunnel.publicURL}/?token=${srv.shareToken}")
+                .put("lan_link", srv.link)
+                .put("port", srv.boundPort)
+        } else {
+            tunnel.stop()
+            JSONObject().put("ok", false).put("error", err ?: "Failed to open public tunnel")
+        }
+    }
+
     companion object {
         fun guessMime(name: String): String {
             val ext = name.substringAfterLast('.', "").lowercase()
@@ -906,7 +958,7 @@ private class StudioNativeBridge(
 
 private class StudioAndroidLanServer(
     private val rootDir: File,
-    private val token: String,
+    val shareToken: String,
     private val onChange: () -> Unit
 ) {
     @Volatile
@@ -920,7 +972,7 @@ private class StudioAndroidLanServer(
     private val pool = Executors.newCachedThreadPool()
 
     val link: String
-        get() = "http://$hostIP:$boundPort/?token=$token"
+        get() = "http://$hostIP:$boundPort/?token=$shareToken"
 
     fun start(preferredPort: Int): Boolean {
         hostIP = detectWifiIPv4() ?: "127.0.0.1"
@@ -1054,7 +1106,7 @@ private class StudioAndroidLanServer(
                 }
             }
             val supplied = query["token"] ?: headers["x-fmsp-token"] ?: ""
-            if (token.isNotEmpty() && supplied != token) {
+            if (shareToken.isNotEmpty() && supplied != shareToken) {
                 writeResponse(out, 403, "text/plain", "Forbidden".toByteArray())
                 return
             }
@@ -1203,7 +1255,7 @@ private class StudioAndroidLanServer(
         <label class="btn">⬆ Upload<input id="up" type="file" multiple style="display:none"></label></div>
         <div id="list">Loading…</div>
         </div></div><script>
-        const T='$token';let cur='';const q=p=>'?token='+encodeURIComponent(T)+(p?'&path='+encodeURIComponent(p):'');
+        const T='$shareToken';let cur='';const q=p=>'?token='+encodeURIComponent(T)+(p?'&path='+encodeURIComponent(p):'');
         async function load(p){cur=p||'';document.getElementById('crumb').textContent='FMSP / '+(cur||'Home');const r=await fetch('/api/list'+q(cur));const j=await r.json();const el=document.getElementById('list');el.innerHTML='';if(!j.ok||!j.entries.length){el.innerHTML='<p style="color:#6E6E73">Empty folder</p>';return;}j.entries.forEach(e=>{const d=document.createElement('div');d.className='row';const nm=document.createElement('div');nm.className='nm';nm.textContent=(e.is_dir?'📁 ':'📄 ')+e.name;nm.onclick=()=>e.is_dir?load(e.path):window.open('/api/download'+q(e.path),'_blank');const b1=document.createElement('button');b1.className='btn sec';b1.textContent='Rename';b1.onclick=async()=>{const n=prompt('Rename to:',e.name);if(!n)return;await fetch('/api/rename'+q(e.path)+'&to='+encodeURIComponent(n),{method:'POST'});load(cur);};const b2=document.createElement('button');b2.className='btn del';b2.textContent='Delete';b2.onclick=async()=>{if(!confirm('Delete '+e.name+'?'))return;await fetch('/api/delete'+q(e.path),{method:'POST'});load(cur);};d.append(nm,b1,b2);el.append(d);});}
         document.getElementById('upBtn').onclick=()=>{if(!cur)return;const i=cur.lastIndexOf('/');load(i>0?cur.slice(0,i):'');};
         document.getElementById('mkBtn').onclick=async()=>{const n=prompt('New folder name:');if(!n)return;await fetch('/api/mkdir'+q(cur?cur+'/'+n:n),{method:'POST'});load(cur);};
@@ -1211,5 +1263,121 @@ private class StudioAndroidLanServer(
         load('');
         </script></body></html>
         """.trimIndent()
+    }
+}
+
+private class StudioAndroidPinggyTunnel(
+    private val localPort: Int,
+    val token: String
+) {
+    @Volatile
+    var running = false
+        private set
+    @Volatile
+    var publicURL = ""
+        private set
+
+    private var session: Session? = null
+    private var channel: ChannelShell? = null
+
+    fun start(): String? {
+        return try {
+            val jsch = JSch()
+            val sess = jsch.getSession("free", "free.pinggy.io", 443)
+            sess.setPassword("")
+            sess.setConfig("StrictHostKeyChecking", "no")
+            sess.setConfig("PreferredAuthentications", "none,password,keyboard-interactive")
+            sess.setConfig("PubkeyAuthentication", "no")
+            sess.serverAliveInterval = 20000
+            sess.connect(15000)
+            session = sess
+
+            sess.setPortForwardingR("0.0.0.0", 0, "127.0.0.1", localPort)
+
+            val ch = sess.openChannel("shell") as ChannelShell
+            ch.setPty(true)
+            val inp = ch.inputStream
+            ch.connect(10000)
+            channel = ch
+
+            val deadline = System.currentTimeMillis() + 18000L
+            val buf = ByteArray(4096)
+            val text = StringBuilder()
+            var found: String? = null
+
+            while (System.currentTimeMillis() < deadline && ch.isConnected) {
+                if (inp.available() > 0) {
+                    val n = inp.read(buf)
+                    if (n <= 0) break
+                    text.append(String(buf, 0, n, Charsets.UTF_8))
+                    found = extractPinggyURL(text.toString())
+                    if (found != null) break
+                } else {
+                    Thread.sleep(100)
+                }
+            }
+
+            if (found.isNullOrEmpty()) {
+                stop()
+                "Timed out waiting for Pinggy tunnel URL"
+            } else {
+                publicURL = found
+                running = true
+                Thread {
+                    val drain = ByteArray(2048)
+                    try {
+                        while (running && ch.isConnected) {
+                            val n = inp.read(drain)
+                            if (n < 0) break
+                        }
+                    } catch (_e: Exception) {
+                    }
+                }.apply { isDaemon = true }.start()
+                null
+            }
+        } catch (e: Exception) {
+            stop()
+            "Cannot reach free.pinggy.io: ${e.message ?: "SSH tunnel failed"}"
+        }
+    }
+
+    fun stop() {
+        running = false
+        publicURL = ""
+        try {
+            channel?.disconnect()
+        } catch (_e: Exception) {
+        }
+        channel = null
+        try {
+            session?.disconnect()
+        } catch (_e: Exception) {
+        }
+        session = null
+    }
+
+    private fun extractPinggyURL(raw: String): String? {
+        var idx = 0
+        while (true) {
+            val start = raw.indexOf("https://", idx)
+            if (start < 0) return null
+            var end = start + 8
+            while (end < raw.length) {
+                val c = raw[end]
+                if (c.isLetterOrDigit() || c == '.' || c == '-') {
+                    end++
+                } else {
+                    break
+                }
+            }
+            val cand = raw.substring(start, end)
+            val low = cand.lowercase()
+            if ((low.contains(".pinggy-free.link") || low.contains(".pinggy.link") || low.contains(".free.pinggy.net")) &&
+                low != "https://dashboard.pinggy.io"
+            ) {
+                return cand
+            }
+            idx = end
+        }
     }
 }
