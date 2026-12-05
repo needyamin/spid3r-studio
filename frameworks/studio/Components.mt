@@ -373,7 +373,7 @@ public fn html(raw: string) -> map {
 /// Friendly empty-state block.
 public fn empty(icon: string, title: string, subtitle: string = "") -> map {
     let kids = [node("text", {
-        "text": icon, "cls": "big"
+        "text": icon, "cls": "big", "icon": true
     }, []), text(title, "title")];
     if subtitle != "" {
         kids.push(text(subtitle, "muted"));

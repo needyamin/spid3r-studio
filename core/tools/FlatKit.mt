@@ -1590,6 +1590,16 @@ fn resolve_user_import(ad: string, cur_file: string, raw_path: string) -> string
         if file_exists(c3) {
             return c3;
         }
+        // Standard spkm / Spid3r Packages layout: vendor/<pkg>/src/<mod>.mt
+        let slash_idx = cand.index_of("/");
+        if slash_idx > 0 {
+            let pkg_name = cand.slice(0, slash_idx);
+            let sub_mod = cand.slice(slash_idx + 1, cand.len());
+            let c4 = clean_path(join_p(join_p(join_p(join_p(ad, "vendor"), pkg_name), "src"), sub_mod));
+            if file_exists(c4) {
+                return c4;
+            }
+        }
     }
     return "";
 }

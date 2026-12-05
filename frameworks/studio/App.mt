@@ -626,7 +626,7 @@ public class App {
         br.eval(
             "(function(){var css=" + css_json
             + ";var el=document.querySelector('style[data-studio]');if(el){el.textContent=css;}"
-            + "else{var s=document.createElement('style');s.setAttribute('data-studio','1');s.textContent=css;document.head.appendChild(s);}})();"
+            + "else{var s=document.createElement('style');s.setAttribute('data-studio','1');s.textContent=css;document.head.insertBefore(s,document.head.firstChild);}})();"
         );
         self.render();
     }
@@ -711,12 +711,14 @@ public class App {
                 ev_map[string(pk)] = pv;
             }
         }
+        let rev_before = state.revision();
+        self.rendered_in_dispatch = false;
         try {
             cb(ev_map);
         } catch (e) {
             self.notify_error("window:" + kind, string(e), "E_WINDOW_EVENT", false);
         }
-        if dirty_render {
+        if dirty_render or (state.revision() != rev_before and not self.rendered_in_dispatch) {
             try {
                 self.render();
             } catch (e2) {
@@ -762,8 +764,9 @@ public class App {
             br.set_window_bg_color(boot_bg);
         }
         br.eval(
-            "(function(){var s=document.createElement('style');s.setAttribute('data-studio','1');s.textContent="
-            + json_write(css.stylesheet()) + ";document.head.appendChild(s);})();"
+            "(function(){var css=" + json_write(css.stylesheet())
+            + ";var el=document.querySelector('style[data-studio]');if(el){el.textContent=css;}"
+            + "else{var s=document.createElement('style');s.setAttribute('data-studio','1');s.textContent=css;document.head.insertBefore(s,document.head.firstChild);}})();"
         );
         br.eval(client.runtime_js());
         self.client_ready = true;
@@ -851,6 +854,8 @@ public class App {
         });
 
         br.on("ready", (_a, _b = null) => {
+            let rev_before = state.revision();
+            self.rendered_in_dispatch = false;
             if self.ready_fn != null {
                 try {
                     let rf = self.ready_fn;
@@ -861,7 +866,7 @@ public class App {
                     return;
                 }
             }
-            if dirty_render {
+            if dirty_render or (state.revision() != rev_before and not self.rendered_in_dispatch) {
                 try {
                     self.render();
                 } catch (e2) {

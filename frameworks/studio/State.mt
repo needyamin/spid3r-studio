@@ -6,6 +6,12 @@ import "Util" as U;
 
 let store = {
 };
+let rev = 0;
+
+/// Monotonic mutation counter incremented on every state write (used by App lifecycle hooks).
+public fn revision() -> int {
+    return rev;
+}
 
 /// Read a value as a deep defensive copy (null when unset).
 public fn get(k: string) -> any {
@@ -26,16 +32,19 @@ public fn get_or(k: string, dflt) -> any {
 /// Write a value (stored as a deep defensive copy). Takes effect on the next render.
 public fn set(k: string, v) {
     store[k] = U.deep_copy(v);
+    rev += 1;
 }
 
 /// Apply a function to a value in place: state.update("count", x => x + 1).
 public fn update(k: string, f) {
     store[k] = U.deep_copy(f(get_or(k, null)));
+    rev += 1;
 }
 
 /// Number helpers.
 public fn incr(k: string, by: int = 1) {
     store[k] = int(get_or(k, 0)) + by;
+    rev += 1;
 }
 
 /// Read a list value as a deep defensive copy (default []).
@@ -65,6 +74,7 @@ public fn get_map(k: string) -> map {
 public fn drop(k: string) {
     if store.has(k) {
         store.remove(k);
+        rev += 1;
     }
 }
 
@@ -72,6 +82,7 @@ public fn drop(k: string) {
 public fn reset() {
     store = {
     };
+    rev += 1;
 }
 
 /// Whole-store snapshot as a deep defensive copy (used by Storage sync + tests).
@@ -87,4 +98,5 @@ public fn restore(s: map) {
         store = {
         };
     }
+    rev += 1;
 }

@@ -212,7 +212,12 @@ fn text_html(n: map) -> string {
     if U.s(n, "cls") == "" {
         base = "body";
     }
-    return "<div" + attrs(n, base) + ">" + U.esc(U.s(n, "text")) + "</div>";
+    let content = if U.prop(n, "icon") == true {
+        U.esc_icon(U.s(n, "text"))
+    } else {
+        U.esc(U.s(n, "text"))
+    };
+    return "<div" + attrs(n, base) + ">" + content + "</div>";
 }
 
 fn dir_attr_auto(n: map) -> string {
