@@ -273,7 +273,8 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
         case "ios_fs_write_text":
             let rel = (payload["path"] as? String) ?? ""
             let content = (payload["content"] as? String) ?? ""
-            runIoAsync(reqId: reqId) { Self.iosFsWriteTextBG(relPath: rel, content: content) }
+            let createOnly = (payload["create_only"] as? Bool) ?? false
+            runIoAsync(reqId: reqId) { Self.iosFsWriteTextBG(relPath: rel, content: content, createOnly: createOnly) }
         case "ios_fs_read_file":
             let rel = (payload["path"] as? String) ?? ""
             runIoAsync(reqId: reqId) { Self.iosFsReadFileBG(relPath: rel) }
@@ -612,14 +613,18 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
         }
     }
 
-    nonisolated static func iosFsWriteTextBG(relPath: String, content: String) -> [String: Any] {
+    nonisolated static func iosFsWriteTextBG(relPath: String, content: String, createOnly: Bool = false) -> [String: Any] {
         guard let resolved = safeIosURLStatic(relPath: relPath), !resolved.cleanRel.isEmpty else {
             return ["ok": false, "error": "invalid file path"]
+        }
+        if createOnly && FileManager.default.fileExists(atPath: resolved.target.path) {
+            return ["ok": false, "error": "A file or folder with that name already exists"]
         }
         do {
             try FileManager.default.createDirectory(at: resolved.target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(content.utf8).write(to: resolved.target, options: .atomic)
-            return ["ok": true, "path": "FMSP/\(resolved.cleanRel)", "message": "Saved"]
+            let msg = createOnly ? "Created \(resolved.target.lastPathComponent)" : "Saved"
+            return ["ok": true, "path": "FMSP/\(resolved.cleanRel)", "message": msg]
         } catch {
             return ["ok": false, "error": error.localizedDescription]
         }
@@ -738,7 +743,7 @@ private final class StudioNativeBridge: NSObject, WKNavigationDelegate, WKUIDele
         for p in paths {
             guard let src = safeIosURLStatic(relPath: p), !src.cleanRel.isEmpty else { continue }
             if src.target.path == destResolved.target.path || destResolved.target.path.hasPrefix(src.target.path + "/") {
-                lastErr = "cannot move a folder into itself"
+                lastErr = move ? "cannot move a folder into itself" : "cannot copy a folder into itself"
                 continue
             }
             var dst = destResolved.target.appendingPathComponent(src.target.lastPathComponent)
@@ -1815,6 +1820,7 @@ private final class StudioSchemeHandler: NSObject, WKURLSchemeHandler {
             headerFields: [
                 "Content-Type": mime,
                 "Content-Length": "\(data.count)",
+                "Cache-Control": "no-store, no-cache, must-revalidate",
             ]
         )!
         urlSchemeTask.didReceive(resp)

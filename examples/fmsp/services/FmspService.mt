@@ -42,14 +42,27 @@ public class FmspService {
         let t = self.repo.load_vfs();
         if t.len() == 0 {
             t = {
-                "/": {"is_dir": true, "content": ""},
-                "/Documents": {"is_dir": true, "content": ""},
-                "/Downloads": {"is_dir": true, "content": ""},
-                "/Notes": {"is_dir": true, "content": ""},
+                "/": {
+                    "is_dir": true, "content": ""
+                }
+                ,
+                "/Documents": {
+                    "is_dir": true, "content": ""
+                }
+                ,
+                "/Downloads": {
+                    "is_dir": true, "content": ""
+                }
+                ,
+                "/Notes": {
+                    "is_dir": true, "content": ""
+                }
+                ,
                 "/Documents/Welcome.md": {
                     "is_dir": false,
                     "content": "# Welcome to FMSP Documents\n\nYou are running FMSP on iPhone / Web.\nCreate folders, write notes, organize files, or connect to your desktop via Wi-Fi Transfer."
-                },
+                }
+                ,
             };
             self.repo.save_vfs(t);
         }
@@ -233,11 +246,11 @@ public class FmspService {
         let raw_entries = res.unwrap()["entries"];
         let out = [];
         for e in raw_entries {
-        let item = entry_model.from_remote(e, remote_path);
-        if not item.has("skipped") {
-            out.push(item);
+            let item = entry_model.from_remote(e, remote_path);
+            if not item.has("skipped") {
+                out.push(item);
+            }
         }
-    }
         return errors.ok_result(entry_model.sort_entries(out));
     }
 
@@ -329,7 +342,9 @@ public class FmspService {
 
     fn ftp_rename(self, conn: map, old_path: string, new_path: string) -> map {
         if old_path.contains("\r") or old_path.contains("\n") or new_path.contains("\r") or new_path.contains("\n") {
-            return errors.err_result(errors.make("remote", "rename failed", "path contains a control character"));
+            return errors.err_result(
+                errors.make("remote", "rename failed", "path contains a control character")
+            );
         }
         let port = int(conn["port"]);
         if port <= 0 {
@@ -442,11 +457,17 @@ public class FmspService {
             let p = entry_model.normalize_path(dir);
             let t = self.vfs_tree();
             if t.has(p) {
-                return errors.err_result(errors.make("local", "an item with that name already exists"));
+                return errors.err_result(
+                    errors.make("local", "an item with that name already exists")
+                );
             }
-            t[p] = {"is_dir": true, "content": ""};
+            t[p] = {
+                "is_dir": true, "content": ""
+            };
             self.repo.save_vfs(t);
-            return errors.ok_result({"op": "mkdir", "path": p});
+            return errors.ok_result({
+                "op": "mkdir", "path": p
+            });
         }
         let r = dir_create(dir);
         if r.is_err() {
@@ -464,7 +485,8 @@ public class FmspService {
                 return errors.err_result(errors.make("local", "cannot delete root folder"));
             }
             let t = self.vfs_tree();
-            let next = {};
+            let next = {
+            };
             for (k, v) in t {
                 let ks = string(k);
                 if ks == p or ks.starts_with(p + "/") {
@@ -473,7 +495,9 @@ public class FmspService {
                 next[ks] = v;
             }
             self.repo.save_vfs(next);
-            return errors.ok_result({"op": "delete", "path": p});
+            return errors.ok_result({
+                "op": "delete", "path": p
+            });
         }
         if is_dir(path) {
             let r = self.remove_dir_recursive(path);
@@ -536,9 +560,12 @@ public class FmspService {
                 return errors.err_result(errors.make("local", "item not found"));
             }
             if t.has(np) {
-                return errors.err_result(errors.make("local", "an item with that name already exists"));
+                return errors.err_result(
+                    errors.make("local", "an item with that name already exists")
+                );
             }
-            let next = {};
+            let next = {
+            };
             for (k, v) in t {
                 let ks = string(k);
                 if ks == op {
@@ -550,7 +577,9 @@ public class FmspService {
                 }
             }
             self.repo.save_vfs(next);
-            return errors.ok_result({"op": "rename", "from": op, "to": np});
+            return errors.ok_result({
+                "op": "rename", "from": op, "to": np
+            });
         }
         if old_path == new_path {
             return errors.err_result(
@@ -575,7 +604,11 @@ public class FmspService {
                 let dr = file_delete(old_path);
                 if dr.is_err() {
                     return errors.err_result(
-                        errors.make("local", "copy created, but the original could not be removed", dr.unwrap_err())
+                        errors.make(
+                            "local",
+                            "copy created, but the original could not be removed",
+                            dr.unwrap_err()
+                        )
                     );
                 }
                 return errors.ok_result({
@@ -615,11 +648,15 @@ public class FmspService {
     fn copy_dir_recursive(self, src: string, dst: string) -> map {
         let mk = dir_create(dst);
         if mk.is_err() {
-            return errors.err_result(errors.make("local", "cannot create folder", mk.unwrap_err()));
+            return errors.err_result(
+                errors.make("local", "cannot create folder", mk.unwrap_err())
+            );
         }
         let ld = list_dir(src);
         if ld.is_err() {
-            return errors.err_result(errors.make("local", "cannot read source folder", ld.unwrap_err()));
+            return errors.err_result(
+                errors.make("local", "cannot read source folder", ld.unwrap_err())
+            );
         }
         for child in ld.unwrap() {
             let cname = string(child);
@@ -633,7 +670,9 @@ public class FmspService {
             } else {
                 let cr = copy_file(sp, dp);
                 if cr.is_err() {
-                    return errors.err_result(errors.make("local", "copy file failed", cr.unwrap_err()));
+                    return errors.err_result(
+                        errors.make("local", "copy file failed", cr.unwrap_err())
+                    );
                 }
             }
         }
@@ -661,13 +700,17 @@ public class FmspService {
             }
             t[target] = t[src];
             self.repo.save_vfs(t);
-            return errors.ok_result({"op": "copy", "from": src, "to": target});
+            return errors.ok_result({
+                "op": "copy", "from": src, "to": target
+            });
         }
         if not file_exists(src) and not is_dir(src) {
             return errors.err_result(errors.make("local", "source item no longer exists"));
         }
         if is_dir(src) and (ddir == src or ddir.starts_with(src + "/")) {
-            return errors.err_result(errors.make("local", "cannot paste a folder inside itself"));
+            return errors.err_result(
+                errors.make("local", "cannot paste a folder inside itself")
+            );
         }
         let base = entry_model.base_name(src);
         if base == "" {
@@ -710,15 +753,21 @@ public class FmspService {
         let _ = self;
         let low = entry_model.base_name(path).lower();
         if low.ends_with(".svg") or low.ends_with(".heic") {
-            return errors.err_result(errors.make("local", "format requires stream or system viewer"));
+            return errors.err_result(
+                errors.make("local", "format requires stream or system viewer")
+            );
         }
         let sr = file_size(path);
         if sr.is_ok() and int(sr.unwrap()) > 12582912 {
-            return errors.err_result(errors.make("local", "image is larger than 12 MB; open with system app instead"));
+            return errors.err_result(
+                errors.make("local", "image is larger than 12 MB; open with system app instead")
+            );
         }
         let br = read_bytes(path);
         if br.is_err() {
-            return errors.err_result(errors.make("local", "cannot read image", br.unwrap_err()));
+            return errors.err_result(
+                errors.make("local", "cannot read image", br.unwrap_err())
+            );
         }
         let b64 = base64_encode(br.unwrap());
         let mime = entry_model.image_mime(entry_model.base_name(path));
@@ -734,30 +783,25 @@ public class FmspService {
         if entry_model.media_category(entry_model.base_name(path), false) != "image" {
             return "";
         }
-        return string(self.cache.remember(
-            "thumb:" + path,
-            cfg.CACHE_TTL_MS,
-            ["thumbs"],
-            () => {
-                try {
-                    let sr = file_size(path);
-                    if sr.is_err() or int(sr.unwrap()) <= 0 or int(sr.unwrap()) > 524288 {
-                        return "";
-                    }
-                    let br = read_bytes(path);
-                    if br.is_err() {
-                        return "";
-                    }
-                    let mime = entry_model.image_mime(entry_model.base_name(path));
-                    if not mime.starts_with("image/") or mime == "image/svg+xml" {
-                        return "";
-                    }
-                    return "data:" + mime + ";base64," + base64_encode(br.unwrap());
-                } catch (_e) {
+        return string(self.cache.remember("thumb:" + path, cfg.CACHE_TTL_MS, ["thumbs"], () => {
+            try {
+                let sr = file_size(path);
+                if sr.is_err() or int(sr.unwrap()) <= 0 or int(sr.unwrap()) > 524288 {
                     return "";
                 }
+                let br = read_bytes(path);
+                if br.is_err() {
+                    return "";
+                }
+                let mime = entry_model.image_mime(entry_model.base_name(path));
+                if not mime.starts_with("image/") or mime == "image/svg+xml" {
+                    return "";
+                }
+                return "data:" + mime + ";base64," + base64_encode(br.unwrap());
+            } catch (_e) {
+                return "";
             }
-        ));
+        }));
     }
 
     /// Read any binary file (PDF, audio, video) as base64 up to max_bytes for same-origin Blob mounting.
@@ -765,14 +809,18 @@ public class FmspService {
         let _ = self;
         let sr = file_size(path);
         if sr.is_err() {
-            return errors.err_result(errors.make("local", "cannot stat file", sr.unwrap_err()));
+            return errors.err_result(
+                errors.make("local", "cannot stat file", sr.unwrap_err())
+            );
         }
         if int(sr.unwrap()) > max_bytes {
             return errors.err_result(errors.make("local", "file exceeds inline buffer limit"));
         }
         let br = read_bytes(path);
         if br.is_err() {
-            return errors.err_result(errors.make("local", "cannot read file", br.unwrap_err()));
+            return errors.err_result(
+                errors.make("local", "cannot read file", br.unwrap_err())
+            );
         }
         return errors.ok_result(base64_encode(br.unwrap()));
     }
@@ -782,11 +830,15 @@ public class FmspService {
         let _ = self;
         let br = read_bytes(path);
         if br.is_err() {
-            return errors.err_result(errors.make("local", "cannot read archive", br.unwrap_err()));
+            return errors.err_result(
+                errors.make("local", "cannot read archive", br.unwrap_err())
+            );
         }
         let lr = zip_list(br.unwrap());
         if lr.is_err() {
-            return errors.err_result(errors.make("local", "invalid zip archive", lr.unwrap_err()));
+            return errors.err_result(
+                errors.make("local", "invalid zip archive", lr.unwrap_err())
+            );
         }
         return errors.ok_result(lr.unwrap());
     }
@@ -796,11 +848,15 @@ public class FmspService {
         let _ = self;
         let br = read_bytes(zip_path);
         if br.is_err() {
-            return errors.err_result(errors.make("local", "cannot read archive", br.unwrap_err()));
+            return errors.err_result(
+                errors.make("local", "cannot read archive", br.unwrap_err())
+            );
         }
         let zr = zip_read(br.unwrap());
         if zr.is_err() {
-            return errors.err_result(errors.make("local", "invalid zip archive", zr.unwrap_err()));
+            return errors.err_result(
+                errors.make("local", "invalid zip archive", zr.unwrap_err())
+            );
         }
         let entries = zr.unwrap();
         let extracted = 0;
@@ -812,7 +868,9 @@ public class FmspService {
                 continue;
             }
             if ename.ends_with("/") {
-                let _ = dir_create(entry_model.join_path(dest_dir, ename.slice(0, ename.len() - 1)));
+                let _ = dir_create(
+                    entry_model.join_path(dest_dir, ename.slice(0, ename.len() - 1))
+                );
                 continue;
             }
             let out_p = entry_model.join_path(dest_dir, ename);
@@ -822,7 +880,9 @@ public class FmspService {
             }
             let wr = write_bytes(out_p, content);
             if wr.is_err() {
-                return errors.err_result(errors.make("local", "extract failed for " + ename, wr.unwrap_err()));
+                return errors.err_result(
+                    errors.make("local", "extract failed for " + ename, wr.unwrap_err())
+                );
             }
             extracted += 1;
         }
@@ -839,20 +899,25 @@ public class FmspService {
         }
         let br = read_bytes(src_path);
         if br.is_err() {
-            return errors.err_result(errors.make("local", "cannot read source file", br.unwrap_err()));
+            return errors.err_result(
+                errors.make("local", "cannot read source file", br.unwrap_err())
+            );
         }
         let zname = entry_model.base_name(src_path);
         let zbytes = null;
         try {
             zbytes = zip_create([{
                 "name": zname, "data": br.unwrap()
-            }]);
+            }
+            ]);
         } catch (e) {
             return errors.err_result(errors.make("local", "zip failed", string(e)));
         }
         let wr = write_bytes(out_zip_path, zbytes);
         if wr.is_err() {
-            return errors.err_result(errors.make("local", "cannot write zip file", wr.unwrap_err()));
+            return errors.err_result(
+                errors.make("local", "cannot write zip file", wr.unwrap_err())
+            );
         }
         return errors.ok_result({
             "path": out_zip_path, "name": entry_model.base_name(out_zip_path)
@@ -862,7 +927,9 @@ public class FmspService {
     /// Launch any local file or folder directly in the operating system's default app.
     public fn open_with_system(self, path: string) -> map {
         if not self.has_native_fs() {
-            return errors.err_result(errors.make("local", "system open requires native desktop or mobile app"));
+            return errors.err_result(
+                errors.make("local", "system open requires native desktop or mobile app")
+            );
         }
         let p = entry_model.normalize_path(path);
         if p == "" or (not file_exists(p) and not is_dir(p)) {
@@ -874,7 +941,9 @@ public class FmspService {
         let opts = spec["opts"];
         let sr = spawn_process(cmd, args, opts);
         if sr.is_err() {
-            return errors.err_result(errors.make("local", "cannot launch system app", string(sr.unwrap_err())));
+            return errors.err_result(
+                errors.make("local", "cannot launch system app", string(sr.unwrap_err()))
+            );
         }
         return errors.ok_result({
             "op": "open_system", "path": p, "cmd": cmd
@@ -901,20 +970,22 @@ public class FmspService {
             return {
                 "cmd": "powershell",
                 "args": [
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-Command",
-                    "Start-Process -LiteralPath $env:FMSP_TARGET",
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "Start-Process -LiteralPath $env:FMSP_TARGET",
                 ],
                 "opts": {
                     "hidden": true,
                     "detached": true,
                     "env": {
                         "FMSP_TARGET": winp
-                    },
-                },
+                    }
+                    ,
+                }
+                ,
             };
         }
         let open_cmd = if is_dir("/System/Library") {
@@ -927,8 +998,120 @@ public class FmspService {
             "opts": {
                 "hidden": true,
                 "detached": true,
-            },
+            }
+            ,
         };
+    }
+
+    /// Return the OS Pictures directory on Windows/macOS/Linux if available.
+    public fn pictures_dir(self) -> string {
+        if not self.has_native_fs() {
+            return "";
+        }
+        let home = "";
+        try {
+            let up = env("USERPROFILE");
+            if up.is_some() and string(up.unwrap()).trim() != "" {
+                home = entry_model.normalize_path(string(up.unwrap()).trim());
+            }
+        } catch (_e) {
+            let _ = _e;
+        }
+        if home == "" {
+            try {
+                let h = env("HOME");
+                if h.is_some() and string(h.unwrap()).trim() != "" {
+                    home = entry_model.normalize_path(string(h.unwrap()).trim());
+                }
+            } catch (_e) {
+                let _ = _e;
+            }
+        }
+        if home == "" {
+            return "";
+        }
+        let pic = entry_model.join_path(home, "Pictures");
+        if is_dir(pic) {
+            return pic;
+        }
+        return "";
+    }
+
+    /// Build the OS command specification to reveal/select a file in Explorer or Finder.
+    public fn reveal_spec(self, raw_path: string) -> map {
+        let _ = self;
+        let p = entry_model.normalize_path(raw_path);
+        let is_win = false;
+        try {
+            let os_opt = env("OS");
+            if string(os_opt).lower().contains("windows") {
+                is_win = true;
+            }
+        } catch (_e) {
+            let _ = _e;
+        }
+        if p.len() >= 2 and p.slice(1, 2) == ":" {
+            is_win = true;
+        }
+        if is_win {
+            let winp = p.replace("/", "\\");
+            return {
+                "cmd": "explorer.exe",
+                "args": ["/select," + winp],
+                "opts": {
+                    "hidden": false,
+                    "detached": true,
+                }
+                ,
+            };
+        }
+        if is_dir("/System/Library") {
+            return {
+                "cmd": "open",
+                "args": ["-R", p],
+                "opts": {
+                    "hidden": true,
+                    "detached": true,
+                }
+                ,
+            };
+        }
+        let target = if is_dir(p) {
+            p } else {
+            entry_model.parent_path(p)
+        };
+        return {
+            "cmd": "xdg-open",
+            "args": [target],
+            "opts": {
+                "hidden": true,
+                "detached": true,
+            }
+            ,
+        };
+    }
+
+    /// Reveal and highlight a file or folder in Windows Explorer / macOS Finder.
+    public fn reveal_in_file_manager(self, path: string) -> map {
+        if not self.has_native_fs() {
+            return errors.err_result(
+                errors.make("local", "reveal requires native desktop app")
+            );
+        }
+        let p = entry_model.normalize_path(path);
+        if p == "" or (not file_exists(p) and not is_dir(p)) {
+            return errors.err_result(errors.make("local", "file not found: " + p));
+        }
+        let spec = self.reveal_spec(p);
+        let sr = spawn_process(string(spec["cmd"]), spec["args"], spec["opts"]);
+        if sr.is_err() {
+            return errors.err_result(
+                errors.make("local", "cannot reveal item", string(sr.unwrap_err()))
+            );
+        }
+        return errors.ok_result({
+            "op": "reveal", "path": p, "cmd": string(spec["cmd"])
+        });
     }
 
     /// Detailed metadata for the Properties dialog / Document Inspector.
@@ -953,7 +1136,8 @@ public class FmspService {
                 "size_label": if is_d {
                     "Folder" } else {
                     entry_model.format_size(sz)
-                },
+                }
+                ,
                 "modified_label": "On device",
                 "item_count": -1,
             };
@@ -1020,14 +1204,27 @@ public class FmspService {
     public fn system_places(self) -> list {
         if not self.has_native_fs() {
             return [
-                {"label": "My Files", "icon": "📁", "path": "/"},
-                {"label": "Documents", "icon": "📄", "path": "/Documents"},
-                {"label": "Downloads", "icon": "⬇️", "path": "/Downloads"},
-                {"label": "Notes", "icon": "📝", "path": "/Notes"},
+            {
+                "label": "My Files", "icon": "📁", "path": "/"
+            }
+            ,
+            {
+                "label": "Documents", "icon": "📄", "path": "/Documents"
+            }
+            ,
+            {
+                "label": "Downloads", "icon": "⬇️", "path": "/Downloads"
+            }
+            ,
+            {
+                "label": "Notes", "icon": "📝", "path": "/Notes"
+            }
+            ,
             ];
         }
         let places = [];
-        let seen = {};
+        let seen = {
+        };
         let dl = entry_model.normalize_path(cfg.downloads_dir());
         places.push({
             "label": "App Files", "icon": "📥", "path": dl
@@ -1065,13 +1262,13 @@ public class FmspService {
                     home + "/Pictures"
                 };
                 let cand = [
-                    ["Downloads", "⬇️", home + "/Downloads"],
-                    ["Desktop", "🖥️", desktop_p],
-                    ["Documents", "📄", docs_p],
-                    ["Pictures", "🖼", pics_p],
-                    ["Videos", "🎬", home + "/Videos"],
-                    ["Music", "🎵", home + "/Music"],
-                    ["Home", "🏠", home],
+                ["Downloads", "⬇️", home + "/Downloads"],
+                ["Desktop", "🖥️", desktop_p],
+                ["Documents", "📄", docs_p],
+                ["Pictures", "🖼", pics_p],
+                ["Videos", "🎬", home + "/Videos"],
+                ["Music", "🎵", home + "/Music"],
+                ["Home", "🏠", home],
                 ];
                 for c in cand {
                     let cp = entry_model.normalize_path(string(c[2]));
@@ -1149,11 +1346,17 @@ public class FmspService {
             let p = entry_model.normalize_path(path);
             let t = self.vfs_tree();
             if t.has(p) {
-                return errors.err_result(errors.make("local", "an item with that name already exists"));
+                return errors.err_result(
+                    errors.make("local", "an item with that name already exists")
+                );
             }
-            t[p] = {"is_dir": false, "content": ""};
+            t[p] = {
+                "is_dir": false, "content": ""
+            };
             self.repo.save_vfs(t);
-            return errors.ok_result({"op": "create", "path": p});
+            return errors.ok_result({
+                "op": "create", "path": p
+            });
         }
         if file_exists(path) or is_dir(path) {
             return errors.err_result(
@@ -1193,9 +1396,13 @@ public class FmspService {
         if not self.has_native_fs() {
             let p = entry_model.normalize_path(path);
             let t = self.vfs_tree();
-            t[p] = {"is_dir": false, "content": content};
+            t[p] = {
+                "is_dir": false, "content": content
+            };
             self.repo.save_vfs(t);
-            return errors.ok_result({"op": "save", "path": p});
+            return errors.ok_result({
+                "op": "save", "path": p
+            });
         }
         let r = write_file(path, content);
         if r.is_err() {
