@@ -330,73 +330,30 @@ public class FmspService {
         }
     }
 
-    /// Rename/move a remote entry. netstack has no rename primitive, so this
-    /// drives curl with RNFR/RNTO quotes directly.
+    /// Rename/move a remote entry via netstack 0.2.0 native `ft_rename`
+    /// (supports FTP/FTPS RNFR/RNTO and SFTP rename).
     public fn rename_remote(self, conn: map, old_path: string, new_path: string) -> map {
         let g = self.guard_engine();
         if not errors.is_ok_result(g) {
             return g;
         }
-        return self.ftp_rename(conn, old_path, new_path);
-    }
-
-    fn ftp_rename(self, conn: map, old_path: string, new_path: string) -> map {
         if old_path.contains("\r") or old_path.contains("\n") or new_path.contains("\r") or new_path.contains("\n") {
             return errors.err_result(
                 errors.make("remote", "rename failed", "path contains a control character")
             );
         }
-        let port = int(conn["port"]);
-        if port <= 0 {
-            port = 21;
+        let tr = self.target_for(conn, old_path);
+        if not errors.is_ok_result(tr) {
+            return tr;
         }
-        let hostport = string(conn["host"]) + ":" + string(port);
-        let creds = "";
-        if string(conn["user"]) != "" {
-            creds = string(conn["user"]) + ":" + string(conn["pass"]);
-        }
-        let args = ["-sS", "--connect-timeout", string(int(cfg.TRANSFER_TIMEOUT_MS) / 1000)];
-        if creds != "" {
-            args.push("--user");
-            args.push(creds);
-        }
-        args.push("--quote");
-        args.push("RNFR " + old_path);
-        args.push("--quote");
-        args.push("RNTO " + new_path);
-        args.push("ftp://" + hostport + "/");
-        let r = null;
         try {
-            r = ns.ft_resolve_curl(self.transfer_opts(conn));
+            return self.wrap_op(
+                "rename",
+                ns.ft_rename(tr["value"], new_path, self.transfer_opts(conn))
+            );
         } catch (e) {
             return errors.err_result(errors.make("remote", "rename failed", string(e)));
         }
-        if r.is_err() {
-            return errors.err_result(
-                errors.make("remote", "rename failed", string(r.unwrap_err()))
-            );
-        }
-        let curl = string(r.unwrap());
-        let out = null;
-        try {
-            out = exec_capture(curl, args, null);
-        } catch (e) {
-            return errors.err_result(errors.make("remote", "rename failed", string(e)));
-        }
-        if out.is_err() {
-            return errors.err_result(
-                errors.make("remote", "rename failed", string(out.unwrap_err()))
-            );
-        }
-        let m = out.unwrap();
-        if int(m["code"]) != 0 {
-            return errors.err_result(
-                errors.make("remote", "rename failed", string(m["stderr"]).trim())
-            );
-        }
-        return errors.ok_result({
-            "op": "rename", "from": old_path, "to": new_path
-        });
     }
 
     fn wrap_op(self, op_name: string, res) -> map {

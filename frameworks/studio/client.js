@@ -1322,6 +1322,19 @@
     }
   });
 
+  // BUG-36: Desktop Chromium reports canPlayType('application/vnd.apple.mpegurl')
+  // as truthy even though it fails silently with a black <video>. Prefer hls.js
+  // whenever MediaSource/ManagedMediaSource is available, and only treat native
+  // HLS as primary when MSE is absent (e.g. older iOS WebKit).
+  function preferHlsJs() {
+    return !!(window.MediaSource || window.ManagedMediaSource);
+  }
+  function supportsNativeHls(v) {
+    if (!v || typeof v.canPlayType !== 'function') { return false; }
+    if (preferHlsJs()) { return false; }
+    return !!v.canPlayType('application/vnd.apple.mpegurl');
+  }
+
   window.__studio = {
     _installed: true,
     patch: patch,
@@ -1330,6 +1343,8 @@
     flushInputs: flushInputs,
     setPoll: setPoll,
     dispatchDeepLink: dispatchDeepLink,
+    preferHlsJs: preferHlsJs,
+    supportsNativeHls: supportsNativeHls,
     _pendingCount: function() { return Object.keys(pendingInputs).length; }
   };
 })();

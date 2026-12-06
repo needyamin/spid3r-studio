@@ -45,7 +45,7 @@
 
 import "transport" as tp;
 
-public const VERSION: string = "0.1.0";
+public const VERSION: string = "0.2.0";
 
 /// Default timeout recorded on ws handles (best-effort; see module docs).
 public const WS_DEFAULT_TIMEOUT_MS: int = 30000;
@@ -277,7 +277,8 @@ public fn close(h: map) {
 
 /// Send a text frame. opts: timeout_ms (best-effort; see module docs).
 /// Returns ok(map{n}) where n is bytes sent, or err(string).
-public fn send(h: map, text: string, _opts: map) {
+public fn send(h: map, text: string, opts: map) {
+    let _ = opts;
     let g = _open_check(h, "send");
     if g.is_err() {
         return g;
@@ -297,7 +298,8 @@ public fn send(h: map, text: string, _opts: map) {
 
 /// Send a binary frame (runtime bytes or text). opts: timeout_ms.
 /// Returns ok(map{n}) or err(string).
-public fn send_bytes(h: map, data, _opts: map) {
+public fn send_bytes(h: map, data, opts: map) {
+    let _ = opts;
     let g = _open_check(h, "send_bytes");
     if g.is_err() {
         return g;
@@ -336,7 +338,8 @@ public fn recv_raw(h: map) {
 ///   { type: "binary", data: bytes }
 ///   { type: "closed", data: null }   // peer performed a clean close
 /// or err(string) on protocol/transport failure.
-public fn recv(h: map, _opts: map) {
+public fn recv(h: map, opts: map) {
+    let _ = opts;
     let g = _open_check(h, "recv");
     if g.is_err() {
         return g;
@@ -360,7 +363,8 @@ public fn recv(h: map, _opts: map) {
 /// Receive the next text message. opts: timeout_ms (best-effort).
 /// Returns ok(string) or err(string); a clean close errs with
 /// "websocket closed by peer".
-public fn text(h: map, _opts: map) {
+public fn text(h: map, opts: map) {
+    let _ = opts;
     let g = _open_check(h, "text");
     if g.is_err() {
         return g;
@@ -383,7 +387,8 @@ public fn text(h: map, _opts: map) {
 /// Receive the next binary message. opts: timeout_ms (best-effort).
 /// Returns ok(bytes) or err(string); a clean close errs with
 /// "websocket closed by peer".
-public fn binary(h: map, _opts: map) {
+public fn binary(h: map, opts: map) {
+    let _ = opts;
     let g = _open_check(h, "binary");
     if g.is_err() {
         return g;
