@@ -412,7 +412,9 @@ fn main() -> int {
         "local_cut_clip", "local_paste", "local_zip", "local_unzip",
         "local_open_system", "local_fav_toggle", "viewer_close", "viewer_toggle_mode",
         "editor_discard", "editor_keep", "editor_leave_discard", "editor_leave_cancel",
-        "quick_exec", "share_start", "tunnel_start", "tunnel_open", "tunnel_copy", "tunnel_stop", "tunnel_native_started", "tunnel_native_stopped", "remote_upload", "conn_save"
+        "quick_exec", "share_start", "tunnel_start", "tunnel_open", "tunnel_copy", "tunnel_stop", "tunnel_native_started", "tunnel_native_stopped",
+        "photos_open", "photos_close", "photos_pick_album", "photos_load_more", "photos_select_all", "photos_clear_sel", "photos_toggle", "photos_import", "photos_import_done", "photos_albums_loaded", "photos_assets_loaded",
+        "remote_upload", "conn_save"
     ];
     for name in required {
         check(br.has_named(string(name)), "handler registered: " + string(name));
@@ -442,6 +444,55 @@ fn main() -> int {
         string(state.get_or("tunnel_link", "")) == "" and state.get_or("tunnel_loading", false) == false,
         "on_tunnel_native_started failure clears tunnel_loading cleanly"
     );
+
+    // 10. iPhone Photos browser state, pagination, selection, import callback & non-blank grid render
+    state.set("ios_fs_active", true);
+    state.set("photos_browser_open", true);
+    state.set("photos_album", "recent");
+    fmsp_ctrl.on_photos_albums_loaded({"arg": "{\"ok\":true,\"albums\":[{\"id\":\"recent\",\"title\":\"All Photos\",\"count\":120},{\"id\":\"fav\",\"title\":\"Favorites\",\"count\":12}]}"});
+    check(
+        state.get_list("photos_albums").len() == 2,
+        "on_photos_albums_loaded stores album list"
+    );
+    fmsp_ctrl.on_photos_assets_loaded({"arg": "{\"ok\":true,\"album\":\"recent\",\"total\":120,\"offset\":0,\"next_offset\":2,\"has_more\":true,\"items\":[{\"id\":\"A1\",\"kind\":\"image\",\"duration\":0,\"thumb_src\":\"appstudio://app/__photo_thumb?id=A1\"},{\"id\":\"V1\",\"kind\":\"video\",\"duration\":15,\"thumb_src\":\"appstudio://app/__photo_thumb?id=V1\"}]}"});
+    check(
+        state.get_list("photos_items").len() == 2 and state.get_or("photos_has_more", false) == true,
+        "on_photos_assets_loaded loads first page with pagination metadata"
+    );
+    fmsp_ctrl.on_photos_assets_loaded({"arg": "{\"ok\":true,\"album\":\"recent\",\"total\":120,\"offset\":2,\"next_offset\":3,\"has_more\":false,\"items\":[{\"id\":\"A2\",\"kind\":\"image\",\"duration\":0,\"thumb_src\":\"appstudio://app/__photo_thumb?id=A2\"}]}"});
+    check(
+        state.get_list("photos_items").len() == 3 and state.get_or("photos_has_more", false) == false,
+        "on_photos_assets_loaded appends subsequent pages when offset > 0"
+    );
+    fmsp_ctrl.on_photos_toggle({"arg": "A1"});
+    fmsp_ctrl.on_photos_toggle({"arg": "V1"});
+    check(
+        state.get_list("photos_selected").len() == 2,
+        "on_photos_toggle selects multiple photo/video assets"
+    );
+    let photos_html = render.node_html(local_view.LocalView());
+    check(
+        photos_html.contains("fmsp-photo-img") and photos_html.contains("appstudio://app/__photo_thumb?id=A1") and photos_html.contains("0:15") and photos_html.contains("fmsp-photo-chk-on"),
+        "LocalView Photos sheet renders thumbnails, video duration badge, and selection checkmark"
+    );
+    fmsp_ctrl.on_photos_select_all({});
+    check(
+        state.get_list("photos_selected").len() == 3,
+        "on_photos_select_all selects all loaded assets"
+    );
+    fmsp_ctrl.on_photos_clear_sel({});
+    check(
+        state.get_list("photos_selected").len() == 0,
+        "on_photos_clear_sel clears selection"
+    );
+    state.set("photos_importing", true);
+    fmsp_ctrl.on_photos_import_done({"arg": "{\"ok\":true,\"count\":2,\"failed\":0,\"move\":false,\"deleted\":false,\"message\":\"Copied 2 item(s) to FMSP\"}"});
+    check(
+        state.get_or("photos_importing", false) == false and string(state.get_or("toast_msg", "")) == "Copied 2 item(s) to FMSP",
+        "on_photos_import_done clears busy flag and shows success toast"
+    );
+    fmsp_ctrl.on_photos_close({});
+    state.drop("ios_fs_active");
 
     // Clean temporary storage created by wasm_run
     if is_dir(cfg.data_dir()) {

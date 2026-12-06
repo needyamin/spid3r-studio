@@ -1784,6 +1784,11 @@ public fn on_sel_photos_exec(ev) {
     if is_move {
         clear_viewer_state();
     }
+    let verb = if is_move {
+        "Moving " } else {
+        "Saving "
+    };
+    toast(verb + string(paths.len()) + " item(s) to iPhone Photos…", "info");
     ios_native_call("ios_save_to_photos", json_write({"paths": paths, "move": is_move}), "ios_fs_op_done");
 }
 
@@ -2328,6 +2333,7 @@ public fn on_editor_keep(_ev) {
 // ---------------------------------------------------------------------
 
 public fn on_photos_open(_ev) {
+    state.drop("sidebar_open");
     if not (state.get_or("ios_fs_active", false) == true) {
         toast("Photos browser is available on iPhone only", "info");
         return;
@@ -2335,9 +2341,15 @@ public fn on_photos_open(_ev) {
     state.set("photos_browser_open", true);
     state.set("photos_selected", []);
     state.set("photos_album", "recent");
+    state.set("photos_items", []);
+    state.set("photos_total", 0);
+    state.set("photos_next_offset", 0);
+    state.set("photos_has_more", false);
     state.set("photos_loading", true);
+    state.set("photos_loading_more", false);
+    state.set("photos_importing", false);
     ios_native_call("photos_list_albums", "{}", "photos_albums_loaded");
-    ios_native_call("photos_list_assets", json_write({"album": "recent", "offset": 0, "limit": 120}), "photos_assets_loaded");
+    ios_native_call("photos_list_assets", json_write({"album": "recent", "offset": 0, "limit": 60}), "photos_assets_loaded");
 }
 
 public fn on_photos_close(_ev) {
@@ -2345,12 +2357,21 @@ public fn on_photos_close(_ev) {
     state.drop("photos_selected");
     state.drop("photos_items");
     state.drop("photos_albums");
+    state.drop("photos_loading");
+    state.drop("photos_loading_more");
+    state.drop("photos_importing");
+    state.drop("photos_has_more");
+    state.drop("photos_next_offset");
+    state.drop("photos_total");
 }
 
 public fn on_photos_albums_loaded(ev) {
     let info = parse_ios_arg(ev);
     if info == null or not info.has("ok") or info["ok"] != true {
-        let err = if info != null and info.has("error") { string(info["error"]) } else { "Could not read Photos" };
+        let err = if info != null and info.has("error") {
+            string(info["error"]) } else {
+            "Could not read Photos"
+        };
         toast(err, "danger");
         return;
     }
@@ -2364,20 +2385,67 @@ public fn on_photos_pick_album(ev) {
     }
     state.set("photos_album", album);
     state.set("photos_selected", []);
+    state.set("photos_items", []);
+    state.set("photos_next_offset", 0);
+    state.set("photos_has_more", false);
     state.set("photos_loading", true);
-    ios_native_call("photos_list_assets", json_write({"album": album, "offset": 0, "limit": 120}), "photos_assets_loaded");
+    state.set("photos_loading_more", false);
+    ios_native_call("photos_list_assets", json_write({"album": album, "offset": 0, "limit": 60}), "photos_assets_loaded");
+}
+
+public fn on_photos_load_more(_ev) {
+    if state.get_or("photos_loading_more", false) == true {
+        return;
+    }
+    if not (state.get_or("photos_has_more", false) == true) {
+        return;
+    }
+    let album = string(state.get_or("photos_album", "recent"));
+    let off = int(state.get_or("photos_next_offset", 0));
+    state.set("photos_loading_more", true);
+    ios_native_call("photos_list_assets", json_write({"album": album, "offset": off, "limit": 60}), "photos_assets_loaded");
 }
 
 public fn on_photos_assets_loaded(ev) {
     let info = parse_ios_arg(ev);
     state.set("photos_loading", false);
+    state.set("photos_loading_more", false);
     if info == null or not info.has("ok") or info["ok"] != true {
-        let err = if info != null and info.has("error") { string(info["error"]) } else { "Could not load photos" };
+        let err = if info != null and info.has("error") {
+            string(info["error"]) } else {
+            "Could not load photos"
+        };
         toast(err, "danger");
         return;
     }
-    state.set("photos_items", info["items"]);
-    state.set("photos_total", info["total"]);
+    let cur_album = string(state.get_or("photos_album", "recent"));
+    if info.has("album") and string(info["album"]) != "" and string(info["album"]) != cur_album {
+        return;
+    }
+    let off = if info.has("offset") {
+        int(info["offset"]) } else {
+        0
+    };
+    let incoming = if info.has("items") and type_of(info["items"]) == "list" {
+        info["items"] } else {
+        []
+    };
+    if off > 0 {
+        let cur = state.get_list("photos_items");
+        for it in incoming {
+            cur.push(it);
+        }
+        state.set("photos_items", cur);
+    } else {
+        state.set("photos_items", incoming);
+    }
+    if info.has("total") {
+        state.set("photos_total", info["total"]);
+    }
+    if info.has("next_offset") {
+        state.set("photos_next_offset", info["next_offset"]);
+    }
+    state.set("photos_has_more", info.has("has_more") and info["has_more"] == true);
 }
 
 public fn on_photos_toggle(ev) {
@@ -2401,8 +2469,26 @@ public fn on_photos_toggle(ev) {
     state.set("photos_selected", next);
 }
 
+public fn on_photos_select_all(_ev) {
+    let items = state.get_list("photos_items");
+    let ids = [];
+    for it in items {
+        if type_of(it) == "map" and it.has("id") {
+            ids.push(string(it["id"]));
+        }
+    }
+    state.set("photos_selected", ids);
+}
+
+public fn on_photos_clear_sel(_ev) {
+    state.set("photos_selected", []);
+}
+
 // Copy (or move) the selected library items into the current FMSP folder.
 public fn on_photos_import(ev) {
+    if state.get_or("photos_importing", false) == true {
+        return;
+    }
     let mode = arg_of(ev);
     let ids = state.get_list("photos_selected");
     if ids.len() == 0 {
@@ -2411,8 +2497,39 @@ public fn on_photos_import(ev) {
     }
     let dest = string(state.get_or("local_path", "FMSP"));
     let is_move = mode == "move";
-    state.drop("photos_selected");
-    ios_native_call("photos_export", json_write({"ids": ids, "dest_dir": dest, "move": is_move}), "ios_fs_op_done");
+    let verb = if is_move {
+        "Moving " } else {
+        "Copying "
+    };
+    state.set("photos_importing", true);
+    state.set("photos_selected", []);
+    toast(verb + string(ids.len()) + " item(s) from Photos…", "info");
+    ios_native_call("photos_export", json_write({"ids": ids, "dest_dir": dest, "move": is_move}), "photos_import_done");
+}
+
+public fn on_photos_import_done(ev) {
+    state.set("photos_importing", false);
+    let info = parse_ios_arg(ev);
+    if info != null and info.has("ok") and info["ok"] == true {
+        let msg = if info.has("message") and string(info["message"]) != "" {
+            string(info["message"]) } else {
+            "Imported from Photos"
+        };
+        toast(msg, "success");
+        refresh_local();
+        if info.has("move") and info["move"] == true and info.has("deleted") and info["deleted"] == true {
+            let album = string(state.get_or("photos_album", "recent"));
+            state.set("photos_loading", true);
+            ios_native_call("photos_list_albums", "{}", "photos_albums_loaded");
+            ios_native_call("photos_list_assets", json_write({"album": album, "offset": 0, "limit": 60}), "photos_assets_loaded");
+        }
+    } else {
+        let err = if info != null and info.has("error") and string(info["error"]) != "" {
+            string(info["error"]) } else {
+            "Could not import from Photos"
+        };
+        toast(err, "danger");
+    }
 }
 
 // ---------------------------------------------------------------------

@@ -1079,17 +1079,35 @@ private class StudioAndroidLanServer(
                 writeResponse(out, 204, "text/plain", ByteArray(0))
                 return
             }
-            val contentLen = (headers["content-length"]?.toIntOrNull() ?: 0).coerceAtLeast(0)
-            if (contentLen > 134_217_728) {
-                writeResponse(out, 413, "text/plain", "Payload Too Large".toByteArray())
-                return
+            val isChunked = (headers["transfer-encoding"] ?: "").lowercase().contains("chunked")
+            if ((headers["expect"] ?: "").lowercase().contains("100-continue")) {
+                out.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(Charsets.UTF_8))
+                out.flush()
             }
-            val body = ByteArray(contentLen)
-            var read = 0
-            while (read < contentLen) {
-                val n = inp.read(body, read, contentLen - read)
-                if (n <= 0) break
-                read += n
+            val body: ByteArray
+            val read: Int
+            if (isChunked) {
+                val decoded = readChunkedBody(inp, 134_217_728)
+                if (decoded == null) {
+                    writeResponse(out, 413, "text/plain", "Payload Too Large".toByteArray())
+                    return
+                }
+                body = decoded
+                read = decoded.size
+            } else {
+                val contentLen = (headers["content-length"]?.toIntOrNull() ?: 0).coerceAtLeast(0)
+                if (contentLen > 134_217_728) {
+                    writeResponse(out, 413, "text/plain", "Payload Too Large".toByteArray())
+                    return
+                }
+                body = ByteArray(contentLen)
+                var got = 0
+                while (got < contentLen) {
+                    val n = inp.read(body, got, contentLen - got)
+                    if (n <= 0) break
+                    got += n
+                }
+                read = got
             }
 
             val qIdx = rawTarget.indexOf('?')
@@ -1161,6 +1179,20 @@ private class StudioAndroidLanServer(
                         writeJSON(out, 200, JSONObject().put("ok", true).put("name", cleanName).put("size", read))
                     }
                 }
+                method == "POST" && path == "/api/upload_chunk" -> {
+                    val cleanName = (query["name"] ?: "").replace("/", "_").replace("..", "_")
+                    val dir = safeFile(query["path"] ?: "")
+                    val append = (query["append"] ?: "0") == "1"
+                    val isFinal = (query["final"] ?: "1") == "1"
+                    if (cleanName.isEmpty() || dir == null) {
+                        writeJSON(out, 400, JSONObject().put("ok", false).put("error", "invalid upload"))
+                    } else {
+                        dir.mkdirs()
+                        FileOutputStream(File(dir, cleanName), append).use { it.write(body, 0, read) }
+                        if (isFinal) onChange()
+                        writeJSON(out, 200, JSONObject().put("ok", true).put("name", cleanName).put("chunk", read))
+                    }
+                }
                 method == "POST" && path == "/api/mkdir" -> {
                     val f = safeFile(query["path"] ?: "")
                     if (f == null) {
@@ -1214,6 +1246,39 @@ private class StudioAndroidLanServer(
         }
     }
 
+    private fun readChunkedBody(inp: BufferedInputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        while (true) {
+            val lineBuf = ByteArrayOutputStream()
+            var prev = -1
+            while (lineBuf.size() < 256) {
+                val b = inp.read()
+                if (b < 0) return out.toByteArray()
+                if (prev == 13 && b == 10) break
+                if (prev != -1) lineBuf.write(prev)
+                prev = b
+            }
+            val sizeStr = lineBuf.toString(Charsets.UTF_8.name()).substringBefore(';').trim()
+            val chunkLen = sizeStr.toIntOrNull(16) ?: return out.toByteArray()
+            if (chunkLen <= 0) {
+                // Consume trailing CRLF
+                inp.read(); inp.read()
+                return out.toByteArray()
+            }
+            if (out.size() + chunkLen > maxBytes) return null
+            val tmp = ByteArray(chunkLen)
+            var got = 0
+            while (got < chunkLen) {
+                val n = inp.read(tmp, got, chunkLen - got)
+                if (n <= 0) break
+                got += n
+            }
+            out.write(tmp, 0, got)
+            // Consume CRLF after chunk payload
+            inp.read(); inp.read()
+        }
+    }
+
     private fun writeJSON(out: java.io.OutputStream, status: Int, obj: JSONObject) {
         writeResponse(out, status, "application/json; charset=utf-8", obj.toString().toByteArray(Charsets.UTF_8))
     }
@@ -1256,10 +1321,10 @@ private class StudioAndroidLanServer(
         <div id="list">Loading…</div>
         </div></div><script>
         const T='$shareToken';let cur='';const q=p=>'?token='+encodeURIComponent(T)+(p?'&path='+encodeURIComponent(p):'');
-        async function load(p){cur=p||'';document.getElementById('crumb').textContent='FMSP / '+(cur||'Home');const r=await fetch('/api/list'+q(cur));const j=await r.json();const el=document.getElementById('list');el.innerHTML='';if(!j.ok||!j.entries.length){el.innerHTML='<p style="color:#6E6E73">Empty folder</p>';return;}j.entries.forEach(e=>{const d=document.createElement('div');d.className='row';const nm=document.createElement('div');nm.className='nm';nm.textContent=(e.is_dir?'📁 ':'📄 ')+e.name;nm.onclick=()=>e.is_dir?load(e.path):window.open('/api/download'+q(e.path),'_blank');const b1=document.createElement('button');b1.className='btn sec';b1.textContent='Rename';b1.onclick=async()=>{const n=prompt('Rename to:',e.name);if(!n)return;await fetch('/api/rename'+q(e.path)+'&to='+encodeURIComponent(n),{method:'POST'});load(cur);};const b2=document.createElement('button');b2.className='btn del';b2.textContent='Delete';b2.onclick=async()=>{if(!confirm('Delete '+e.name+'?'))return;await fetch('/api/delete'+q(e.path),{method:'POST'});load(cur);};d.append(nm,b1,b2);el.append(d);});}
+        async function load(p){cur=p||'';document.getElementById('crumb').textContent='FMSP / '+(cur||'Home');const r=await fetch('/api/list'+q(cur));const j=await r.json();const el=document.getElementById('list');el.innerHTML='';if(!j.ok||!j.entries.length){el.innerHTML='<p style="color:#6E6E73">Empty folder</p>';return;}j.entries.forEach(e=>{const d=document.createElement('div');d.className='row';const nm=document.createElement('div');nm.className='nm';nm.textContent=(e.is_dir?'📁 ':'📄 ')+e.name;nm.onclick=()=>e.is_dir?load(e.path):window.open('/api/download'+q(e.path),'_blank');const b1=document.createElement('button');b1.className='btn sec';b1.textContent='Rename';b1.onclick=async()=>{const n=prompt('Rename to:',e.name);if(!n)return;await fetch('/api/rename'+q(e.path)+'&to='+encodeURIComponent(n),{method:'POST',body:''});load(cur);};const b2=document.createElement('button');b2.className='btn del';b2.textContent='Delete';b2.onclick=async()=>{if(!confirm('Delete '+e.name+'?'))return;await fetch('/api/delete'+q(e.path),{method:'POST',body:''});load(cur);};d.append(nm,b1,b2);el.append(d);});}
         document.getElementById('upBtn').onclick=()=>{if(!cur)return;const i=cur.lastIndexOf('/');load(i>0?cur.slice(0,i):'');};
-        document.getElementById('mkBtn').onclick=async()=>{const n=prompt('New folder name:');if(!n)return;await fetch('/api/mkdir'+q(cur?cur+'/'+n:n),{method:'POST'});load(cur);};
-        document.getElementById('up').onchange=async ev=>{for(const f of ev.target.files){await fetch('/upload/'+encodeURIComponent(f.name)+q(cur),{method:'POST',body:f});}ev.target.value='';load(cur);};
+        document.getElementById('mkBtn').onclick=async()=>{const n=prompt('New folder name:');if(!n)return;await fetch('/api/mkdir'+q(cur?cur+'/'+n:n),{method:'POST',body:''});load(cur);};
+        document.getElementById('up').onchange=async ev=>{const CHUNK=262144;for(const f of ev.target.files){const tot=f.size||0;if(tot<=CHUNK){await fetch('/api/upload_chunk'+q(cur)+'&name='+encodeURIComponent(f.name)+'&append=0&final=1',{method:'POST',body:f});continue;}let off=0,part=0;while(off<tot){const end=Math.min(off+CHUNK,tot);await fetch('/api/upload_chunk'+q(cur)+'&name='+encodeURIComponent(f.name)+'&append='+(part>0?'1':'0')+'&final='+(end>=tot?'1':'0'),{method:'POST',body:f.slice(off,end)});off=end;part++;}}ev.target.value='';load(cur);};
         load('');
         </script></body></html>
         """.trimIndent()

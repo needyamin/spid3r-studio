@@ -177,6 +177,9 @@ public fn LocalView() -> map {
             let is_cur = (filter == "all" or filter == "folders" or filter == "files") and ppath == path;
             pl_items.push(side_item(string(pl["icon"]), string(pl["label"]), "", "local_goto", ppath, is_cur));
         }
+        if is_mobile {
+            pl_items.push(side_item("🖼", "iPhone Photos", "Gallery", "photos_open", "", false));
+        }
         left_kids.push(ui.column(pl_items, {
             "cls": "fmsp-side-group", "gap": 2
         }));
@@ -447,7 +450,7 @@ public fn LocalView() -> map {
             sel_btns.push(ui.button("📋 Copy", "sel_copy_start", "secondary", {
                 "cls": "fmsp-pill"
             }));
-            sel_btns.push(ui.button("🖼 Photos", "sel_photos_open", "primary", {
+            sel_btns.push(ui.button("🖼 Copy to Photos", "sel_photos_open", "primary", {
                 "cls": "fmsp-pill fmsp-pill-active"
             }));
             sel_btns.push(ui.button("📁 Files", "sel_files_open", "secondary", {
@@ -897,6 +900,14 @@ fn build_entry_actions(e: map, has_remote: bool, compact: bool) -> list {
             "icon": "📤", "event": "local_send_to_remote", "arg": ep, "variant": "primary", "label": "Send to FTP"
         });
     }
+    if not is_d {
+        let cat = entry_model.media_category(string(e["name"]), false);
+        if cat == "image" or cat == "video" {
+            acts.push({
+                "icon": "🖼", "event": "sel_photos_single", "arg": ep, "variant": "ghost", "label": "Copy to Photos Gallery"
+            });
+        }
+    }
     if not compact {
         acts.push({
             "icon": "📋", "event": "local_copy_clip", "arg": ep, "variant": "ghost", "label": "Copy", "cls": "fmsp-act-desktop"
@@ -939,8 +950,8 @@ fn build_viewer_panel() -> any {
         meta = string(vprops["type"]) + " · " + string(vprops["size_label"]) + " · " + string(vprops["modified_label"]);
     }
     let head_btns = [];
-    if vkind == "image" {
-        head_btns.push(ui.button("🖼 Photos", "sel_photos_single", "primary", {
+    if vkind == "image" or vkind == "video" {
+        head_btns.push(ui.button("🖼 Copy to Photos", "sel_photos_single", "primary", {
             "arg": vpath, "cls": "fmsp-pill fmsp-pill-active"
         }));
     }
@@ -1122,23 +1133,52 @@ fn is_picked(sel: list, id: string) -> bool {
     return false;
 }
 
+fn fmt_video_dur(sec: int) -> string {
+    if sec <= 0 {
+        return "";
+    }
+    let m = sec / 60;
+    let s = sec - (m * 60);
+    let ss = if s < 10 {
+        "0" + string(s) } else {
+        string(s)
+    };
+    return string(m) + ":" + ss;
+}
+
 // Full Photos library browser: album chips, thumbnail grid with multi-select,
-// and Copy / Move into the current FMSP folder.
+// pagination, and Copy / Move into the current FMSP folder.
 fn build_photos_panel() -> map {
     let albums = state.get_list("photos_albums");
     let items = state.get_list("photos_items");
     let sel = state.get_list("photos_selected");
     let cur_album = string(state.get_or("photos_album", "recent"));
     let loading = state.get_or("photos_loading", false) == true;
+    let loading_more = state.get_or("photos_loading_more", false) == true;
+    let importing = state.get_or("photos_importing", false) == true;
+    let has_more = state.get_or("photos_has_more", false) == true;
+    let total = int(state.get_or("photos_total", items.len()));
     let sel_n = sel.len();
 
     let chips = [];
     for a in albums {
         let aid = string(a["id"]);
         let active = aid == cur_album;
-        chips.push(ui.button(string(a["title"]) + " (" + string(a["count"]) + ")", "photos_pick_album", if active { "primary" } else { "secondary" }, {
-            "arg": aid
-        }));
+        chips.push(ui.button(
+            string(a["title"]) + " (" + string(a["count"]) + ")",
+            "photos_pick_album",
+            if active {
+                "primary" } else {
+                "secondary"
+            },
+            {
+                "arg": aid,
+                "cls": if active {
+                    "fmsp-pill fmsp-pill-active fmsp-photo-chip" } else {
+                    "fmsp-pill fmsp-photo-chip"
+                },
+            }
+        ));
     }
 
     let cells = [];
@@ -1146,6 +1186,10 @@ fn build_photos_panel() -> map {
         let id = string(it["id"]);
         let picked = is_picked(sel, id);
         let is_video = string(it["kind"]) == "video";
+        let dur = if it.has("duration") {
+            int(it["duration"]) } else {
+            0
+        };
         let src = string(it["thumb_src"]);
         let cell_kids = [];
         if src != "" {
@@ -1153,46 +1197,135 @@ fn build_photos_panel() -> map {
                 "cls": "fmsp-photo-img", "alt": "Photo"
             }));
         } else {
-            cell_kids.push(ui.text(if is_video { "🎬" } else { "🖼" }, "body"));
+            cell_kids.push(ui.text(if is_video {
+                "🎬" } else {
+                "🖼"
+            }, "body"));
         }
         if is_video {
-            cell_kids.push(ui.text("▶", "caption"));
+            let dtxt = fmt_video_dur(dur);
+            let vlbl = if dtxt != "" {
+                "▶ " + dtxt } else {
+                "▶"
+            };
+            cell_kids.push(ui.node("span", {
+                "cls": "fmsp-photo-vid"
+            }, [ui.text(vlbl, "caption")]));
         }
-        if picked {
-            cell_kids.push(ui.text("✓", "title"));
-        }
-        cells.push(ui.button("", "photos_toggle", "ghost", {
+        cell_kids.push(ui.node("span", {
+            "cls": if picked {
+                "fmsp-photo-chk fmsp-photo-chk-on" } else {
+                "fmsp-photo-chk"
+            }
+        }, [ui.text(if picked {
+            "✓" } else {
+            ""
+        }, "caption")]));
+        cells.push(ui.card(cell_kids, {
+            "onTap": "photos_toggle",
             "arg": id,
-            "cls": if picked { "fmsp-photo-cell fmsp-photo-picked" } else { "fmsp-photo-cell" },
+            "cls": if picked {
+                "fmsp-photo-cell fmsp-photo-picked" } else {
+                "fmsp-photo-cell"
+            },
         }));
     }
 
-    let body = if loading {
-        [ui.text("Loading your Photos library…", "muted")]
+    let body = [];
+    if loading {
+        body.push(ui.spinner(20, "Loading your Photos library…"));
     } else if items.len() == 0 {
-        [ui.text("No photos or videos in this album.", "muted")]
+        body.push(ui.text("No photos or videos in this album.", "muted"));
     } else {
-        [ui.column(cells, {
+        body.push(ui.column(cells, {
             "cls": "fmsp-photo-grid", "gap": 4
-        })]
-    };
+        }));
+        if has_more {
+            if loading_more {
+                body.push(ui.spinner(18, "Loading more photos…"));
+            } else {
+                body.push(ui.button(
+                    "Load More (" + string(items.len()) + " of " + string(total) + ")",
+                    "photos_load_more",
+                    "secondary",
+                    {
+                        "cls": "fmsp-pill"
+                    }
+                ));
+            }
+        }
+    }
 
     let dest = string(state.get_or("local_path", "FMSP"));
+    let sel_bar = ui.row([
+        ui.text(string(sel_n) + " selected · " + string(total) + " total", "caption"),
+        ui.flex_spacer(),
+        ui.button("Select All", "photos_select_all", "ghost", {
+            "cls": "fmsp-pill"
+        }),
+        ui.button("Clear", "photos_clear_sel", "ghost", {
+            "cls": "fmsp-pill"
+        }),
+    ], {
+        "gap": 6
+    });
+
+    let copy_lbl = if sel_n > 0 {
+        "📋 Copy (" + string(sel_n) + ") to Files"
+    } else {
+        "📋 Copy to Files"
+    };
+    let move_lbl = if sel_n > 0 {
+        "📂 Move (" + string(sel_n) + ") to Files"
+    } else {
+        "📂 Move to Files"
+    };
+
+    let footer = if importing {
+        ui.spinner(20, "Importing selected items to " + dest + "…")
+    } else {
+        ui.row([
+            ui.button(copy_lbl, "photos_import", "primary", {
+                "arg": "copy"
+            }),
+            ui.button(move_lbl, "photos_import", "secondary", {
+                "arg": "move"
+            }),
+        ], {
+            "cls": "fmsp-photo-footer", "gap": 8
+        })
+    };
+
+    let head_right = [];
+    if sel_n > 0 and not importing {
+        head_right.push(ui.button("📋 Copy (" + string(sel_n) + ")", "photos_import", "primary", {
+            "arg": "copy", "cls": "fmsp-pill fmsp-pill-active"
+        }));
+    }
+    head_right.push(ui.button("Done", "photos_close", "ghost"));
+
     return ui.sheet([
         ui.row([
             ui.column([
-                ui.text("Photos", "title"),
-                ui.text("Copy or move to " + dest, "mono"),
-            ], { "cls": "grow" }),
-            ui.button("Done", "photos_close", "ghost"),
-        ], { "gap": 8 }),
-        ui.row(chips, { "cls": "fmsp-photo-albums", "gap": 6 }),
-        ui.column(body, { "cls": "fmsp-photo-body", "gap": 6 }),
-        ui.text(string(sel_n) + " selected", "caption"),
-        ui.row([
-            ui.button("📋 Copy to Files", "photos_import", "secondary", { "arg": "copy" }),
-            ui.button("📂 Move to Files", "photos_import", "primary", { "arg": "move" }),
-        ], { "gap": 8 }),
+                ui.text("iPhone Photos", "title"),
+                ui.text("Destination: " + dest, "mono"),
+            ], {
+                "cls": "grow"
+            }),
+            ui.row(head_right, {
+                "gap": 6
+            }),
+        ], {
+            "gap": 8
+        }),
+        ui.row(chips, {
+            "cls": "fmsp-photo-albums", "gap": 6
+        }),
+        sel_bar,
+        ui.column(body, {
+            "cls": "fmsp-photo-body", "gap": 8
+        }),
+        footer,
     ], {
         "onDismiss": "photos_close"
     });

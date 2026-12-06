@@ -126,80 +126,40 @@ public fn decode_hex_utf8(hex: string) -> string {
     }
 }
 
-/// Decode common URI component escapes for relative path/name query params.
+/// Decode arbitrary UTF-8 percent-escapes (and '+' -> ' ') for relative path/name query params.
 fn decode_uri_param(s: string) -> string {
     let src = string(s);
-    let out = "";
+    let raw_bytes = bytes(src);
+    let total = len(raw_bytes);
+    let out = [];
     let i = 0;
-    while i < len(src) {
-        let ch = src.slice(i, i + 1);
-        if ch == "+" {
-            out = out + " ";
+    while i < total {
+        let b = int(raw_bytes[i]);
+        if b == 43 {
+            // '+' -> space
+            out.push(32);
             i += 1;
             continue;
         }
-        if ch == "%" and i + 2 < len(src) {
-            let hx = src.slice(i + 1, i + 3).upper();
-            if hx == "20" {
-                out = out + " ";
-                i += 3;
-                continue;
-            }
-            if hx == "2F" {
-                out = out + "/";
-                i += 3;
-                continue;
-            }
-            if hx == "28" {
-                out = out + "(";
-                i += 3;
-                continue;
-            }
-            if hx == "29" {
-                out = out + ")";
-                i += 3;
-                continue;
-            }
-            if hx == "2D" {
-                out = out + "-";
-                i += 3;
-                continue;
-            }
-            if hx == "5F" {
-                out = out + "_";
-                i += 3;
-                continue;
-            }
-            if hx == "2E" {
-                out = out + ".";
-                i += 3;
-                continue;
-            }
-            if hx == "2B" {
-                out = out + "+";
-                i += 3;
-                continue;
-            }
-            if hx == "25" {
-                out = out + "%";
-                i += 3;
-                continue;
-            }
-            if hx == "26" {
-                out = out + "&";
-                i += 3;
-                continue;
-            }
-            if hx == "23" {
-                out = out + "#";
+        if b == 37 and i + 2 < total {
+            let c1 = ns.bytes_to_string(bytes([int(raw_bytes[i + 1])]));
+            let c2 = ns.bytes_to_string(bytes([int(raw_bytes[i + 2])]));
+            let hi = hex_val(c1);
+            let lo = hex_val(c2);
+            if hi >= 0 and lo >= 0 {
+                out.push(hi * 16 + lo);
                 i += 3;
                 continue;
             }
         }
-        out = out + ch;
+        out.push(b);
         i += 1;
     }
-    return out;
+    try {
+        return ns.bytes_to_string(bytes(out));
+    } catch (_e) {
+        return src;
+    }
 }
 
 fn is_hex_digit(ch: string) -> bool {
@@ -689,19 +649,19 @@ async function saveText(p){
 }
 async function mkFolder(){
   const n=prompt('New folder name:');if(!n||!n.trim())return;
-  try{await api('/api/mkdir?dir='+encodeURIComponent(curDir)+'&name='+encodeURIComponent(n.trim()),{method:'POST'});toast('Folder created');loadDir(curDir);}catch(e){toast(e.message);}
+  try{await api('/api/mkdir?dir='+encodeURIComponent(curDir)+'&name='+encodeURIComponent(n.trim()),{method:'POST',body:''});toast('Folder created');loadDir(curDir);}catch(e){toast(e.message);}
 }
 async function mkFile(){
   const n=prompt('New document name (e.g. notes.txt):');if(!n||!n.trim())return;
-  try{await api('/api/newfile?dir='+encodeURIComponent(curDir)+'&name='+encodeURIComponent(n.trim()),{method:'POST'});toast('Document created');loadDir(curDir);}catch(e){toast(e.message);}
+  try{await api('/api/newfile?dir='+encodeURIComponent(curDir)+'&name='+encodeURIComponent(n.trim()),{method:'POST',body:''});toast('Document created');loadDir(curDir);}catch(e){toast(e.message);}
 }
 async function renItem(p,oldName){
   const n=prompt('Rename "'+oldName+'" to:',oldName);if(!n||!n.trim()||n.trim()===oldName)return;
-  try{await api('/api/rename?path='+encodeURIComponent(p)+'&name='+encodeURIComponent(n.trim()),{method:'POST'});toast('Renamed');loadDir(curDir);}catch(e){toast(e.message);}
+  try{await api('/api/rename?path='+encodeURIComponent(p)+'&name='+encodeURIComponent(n.trim()),{method:'POST',body:''});toast('Renamed');loadDir(curDir);}catch(e){toast(e.message);}
 }
 async function delItem(p,name){
   if(!confirm('Delete "'+name+'" permanently?'))return;
-  try{await api('/api/delete?path='+encodeURIComponent(p),{method:'POST'});toast('Deleted');loadDir(curDir);}catch(e){toast(e.message);}
+  try{await api('/api/delete?path='+encodeURIComponent(p),{method:'POST',body:''});toast('Deleted');loadDir(curDir);}catch(e){toast(e.message);}
 }
 async function uploadFiles(fs){
   if(!fs||!fs.length)return;
@@ -1056,6 +1016,8 @@ fn route_request(conn: map, share_dir: string, port: int, token: string) {
     let path = string(rl["path"]);
     let content_length = 0;
     let range_hdr = "";
+    let is_chunked = false;
+    let wants_continue = false;
     if len(rest_head) > 0 {
         for hline in rest_head.split("\r\n") {
             let cpos = string(hline).index_of(":");
@@ -1068,6 +1030,10 @@ fn route_request(conn: map, share_dir: string, port: int, token: string) {
                 content_length = parse_int_safe(val);
             } elif key == "range" {
                 range_hdr = val;
+            } elif key == "transfer-encoding" and val.lower().contains("chunked") {
+                is_chunked = true;
+            } elif key == "expect" and val.lower().contains("100-continue") {
+                wants_continue = true;
             }
         }
     }
@@ -1080,13 +1046,16 @@ fn route_request(conn: map, share_dir: string, port: int, token: string) {
         send_response(conn, 401, "<html><body><h1>401 Unauthorized</h1></body></html>");
         return;
     }
+    if wants_continue {
+        ns.tp_write(conn, "HTTP/1.1 100 Continue\r\n\r\n", {});
+    }
     let route = strip_query(path);
     if (method == "PUT" or method == "POST") and route.starts_with("/upload") {
-        if content_length > MAX_UPLOAD_BYTES {
+        if not is_chunked and content_length > MAX_UPLOAD_BYTES {
             send_response(conn, 413, "<html><body><h1>413 Upload too large</h1></body></html>");
             return;
         }
-        handle_upload(conn, path, content_length, share_dir);
+        handle_upload(conn, path, content_length, is_chunked, share_dir);
     } elif method == "GET" and route == "/api/list" {
         handle_api_list(conn, path, share_dir);
     } elif (method == "GET" or method == "HEAD") and route == "/api/download" {
@@ -1096,7 +1065,7 @@ fn route_request(conn: map, share_dir: string, port: int, token: string) {
     } elif method == "POST" and route == "/api/newfile" {
         handle_api_newfile(conn, path, share_dir);
     } elif method == "POST" and route == "/api/save" {
-        handle_api_save(conn, path, content_length, share_dir);
+        handle_api_save(conn, path, content_length, is_chunked, share_dir);
     } elif method == "POST" and route == "/api/rename" {
         handle_api_rename(conn, path, share_dir);
     } elif method == "POST" and route == "/api/delete" {
@@ -1325,10 +1294,90 @@ fn handle_api_newfile(conn: map, path: string, share_dir: string) {
     send_json(conn, 200, json_write({"ok": true}));
 }
 
-fn handle_api_save(conn: map, path: string, content_length: int, share_dir: string) {
+fn parse_hex_int(s: string) -> int {
+    let t = string(s).trim();
+    let semi = t.index_of(";");
+    if semi >= 0 {
+        t = t.slice(0, semi).trim();
+    }
+    if len(t) == 0 {
+        return -1;
+    }
+    let acc = 0;
+    let i = 0;
+    while i < len(t) {
+        let d = hex_val(t.slice(i, i + 1));
+        if d < 0 {
+            return -1;
+        }
+        acc = acc * 16 + d;
+        i += 1;
+    }
+    return acc;
+}
+
+fn read_chunked_body(conn: map, max_bytes: int) -> map {
+    let out = [];
+    let total = 0;
+    while true {
+        let line = "";
+        let n = 0;
+        while n < 128 {
+            let rb = ns.tp_read_exact(conn, 1, {});
+            if rb.is_err() {
+                return map("ok", false, "data", bytes([]));
+            }
+            line = line + ns.bytes_to_string(rb.unwrap()["data"]);
+            if line.ends_with("\r\n") {
+                break;
+            }
+            n += 1;
+        }
+        let clen = parse_hex_int(line);
+        if clen < 0 {
+            return map("ok", false, "data", bytes([]));
+        }
+        if clen == 0 {
+            let _ = ns.tp_read_exact(conn, 2, {});
+            return map("ok", true, "data", bytes(out));
+        }
+        if total + clen > max_bytes {
+            return map("ok", false, "too_large", true, "data", bytes([]));
+        }
+        let cr = ns.tp_read_exact(conn, clen, {});
+        if cr.is_err() {
+            return map("ok", false, "data", bytes([]));
+        }
+        let cbytes = cr.unwrap()["data"];
+        let j = 0;
+        while j < len(cbytes) {
+            out.push(int(cbytes[j]));
+            j += 1;
+        }
+        total += clen;
+        let _ = ns.tp_read_exact(conn, 2, {});
+    }
+    return map("ok", true, "data", bytes(out));
+}
+
+fn handle_api_save(conn: map, path: string, content_length: int, is_chunked: bool, share_dir: string) {
     let r = resolve_jailed(share_dir, query_value(path, "path"));
     if r["ok"] != true or string(r["rel"]) == "" or is_dir(string(r["full"])) {
         send_json(conn, 400, json_write({"ok": false, "error": "invalid file path"}));
+        return;
+    }
+    if is_chunked {
+        let cr = read_chunked_body(conn, MAX_UPLOAD_BYTES);
+        if cr["ok"] != true {
+            send_json(conn, 400, json_write({"ok": false, "error": "incomplete chunked body"}));
+            return;
+        }
+        let wb = write_bytes(string(r["full"]), cr["data"]);
+        if wb.is_err() {
+            send_json(conn, 500, json_write({"ok": false, "error": "save failed"}));
+            return;
+        }
+        send_json(conn, 200, json_write({"ok": true}));
         return;
     }
     if content_length < 0 or content_length > MAX_UPLOAD_BYTES {
@@ -1393,8 +1442,8 @@ fn handle_api_delete(conn: map, path: string, share_dir: string) {
 }
 
 /// PUT/POST /upload/<name>?dir=<rel>&token=<t> with raw byte body (BUG-40).
-fn handle_upload(conn: map, path: string, content_length: int, share_dir: string) {
-    if content_length <= 0 {
+fn handle_upload(conn: map, path: string, content_length: int, is_chunked: bool, share_dir: string) {
+    if not is_chunked and content_length <= 0 {
         send_response(conn, 400, "<html><body><h1>400 Missing request body</h1></body></html>");
         return;
     }
@@ -1420,12 +1469,22 @@ fn handle_upload(conn: map, path: string, content_length: int, share_dir: string
     if len(clean) == 0 {
         clean = "file_upload";
     }
-    let res = ns.tp_read_exact(conn, content_length, {});
-    if res.is_err() {
-        send_response(conn, 400, "<html><body><h1>400 Incomplete upload</h1></body></html>");
-        return;
+    let data = bytes([]);
+    if is_chunked {
+        let cr = read_chunked_body(conn, MAX_UPLOAD_BYTES);
+        if cr["ok"] != true {
+            send_response(conn, 400, "<html><body><h1>400 Incomplete chunked upload</h1></body></html>");
+            return;
+        }
+        data = cr["data"];
+    } else {
+        let res = ns.tp_read_exact(conn, content_length, {});
+        if res.is_err() {
+            send_response(conn, 400, "<html><body><h1>400 Incomplete upload</h1></body></html>");
+            return;
+        }
+        data = res.unwrap()["data"];
     }
-    let data = res.unwrap()["data"];
     let destination = unique_upload_path(target_dir, clean);
     if destination == "" {
         send_response(conn, 409, "<html><body><h1>409 File name unavailable</h1></body></html>");
