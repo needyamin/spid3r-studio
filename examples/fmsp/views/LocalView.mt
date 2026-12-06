@@ -1284,7 +1284,7 @@ fn build_viewer_panel() -> any {
             }));
         } else {
             kids.push(ui.form([ui.textarea("Document content", "editor_change", txt, {
-                "id": "fmsp-editor", "min_height": 220
+                "id": "fmsp-editor", "cls": "fmsp-editor-area", "min_height": 420
             }), ui.row([ui.button(if dirty {
                 "Save *" } else {
                 "Save"

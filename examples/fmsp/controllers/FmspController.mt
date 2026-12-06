@@ -1433,7 +1433,7 @@ fn open_local_path(raw_path: string) {
         let nm = entry_model.base_name(path);
         let vk = entry_model.viewer_kind(nm);
         let plat = string(state.get_or("native_platform", "ios"));
-        if vk == "video" or vk == "audio" or vk == "pdf" or vk == "zip" or vk == "binary" or (plat == "android" and vk != "text") {
+        if vk == "image" or vk == "video" or vk == "audio" or vk == "pdf" or vk == "zip" or vk == "binary" or (plat == "android" and vk != "text") {
             ios_native_call("ios_open_file", json_write({
                 "path": path
             }), "ios_fs_op_done");
