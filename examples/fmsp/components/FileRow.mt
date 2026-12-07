@@ -157,7 +157,14 @@ public fn FileRow(e: map, actions: list, open_event: string) -> map {
 }
 
 /// Windows Explorer-style Details row: Icon/Thumb + Name | Type | Size | Modified | Actions.
-public fn WinDetailsRow(e: map, actions: list, open_event: string, thumb_url: string = "", select_mode: bool = false, is_selected: bool = false) -> map {
+public fn WinDetailsRow(
+    e: map,
+    actions: list,
+    open_event: string,
+    thumb_url: string = "",
+    select_mode: bool = false,
+    is_selected: bool = false
+) -> map {
     let name = string(e["name"]);
     let path = if e.has("path") {
         string(e["path"]) } else {
@@ -187,10 +194,18 @@ public fn WinDetailsRow(e: map, actions: list, open_event: string, thumb_url: st
     } else {
         "—"
     };
+    let vthumb = if e.has("video_thumb_src") {
+        string(e["video_thumb_src"]) } else {
+        ""
+    };
     let icon_tile = if thumb_url != "" {
         ui.image(thumb_url, {
             "cls": "fmsp-row-thumb", "alt": name
         })
+    } elif vthumb != "" {
+        ui.html(
+            "<video class=\"fmsp-row-thumb\" muted playsinline preload=\"metadata\" src=\"" + vthumb + "#t=0.5\"></video>"
+        )
     } else {
         ui.node("span", {
             "cls": tone_class(kind, is_dir_v) + " fmsp-icon-sm",
@@ -211,7 +226,8 @@ public fn WinDetailsRow(e: map, actions: list, open_event: string, thumb_url: st
             "cls": if is_selected {
                 "fmsp-chk fmsp-chk-on" } else {
                 "fmsp-chk"
-            },
+            }
+            ,
             "aria_label": if is_selected {
                 "Selected" } else {
                 "Not selected"
@@ -222,14 +238,11 @@ public fn WinDetailsRow(e: map, actions: list, open_event: string, thumb_url: st
         }, "caption")]));
     }
     name_kids.push(icon_tile);
-    name_kids.push(ui.column([
-        ui.node("text", {
-            "text": name, "cls": "fmsp-win-name"
-        }, []),
-        ui.node("text", {
-            "text": metadata_label(e, kind, is_dir_v), "cls": "fmsp-win-sub-mobile"
-        }, []),
-    ], {
+    name_kids.push(ui.column([ui.node("text", {
+        "text": name, "cls": "fmsp-win-name"
+    }, []), ui.node("text", {
+        "text": metadata_label(e, kind, is_dir_v), "cls": "fmsp-win-sub-mobile"
+    }, []),], {
         "gap": 0, "cls": "fmsp-win-name-col"
     }));
     let tap_ev = if select_mode {
@@ -251,19 +264,19 @@ public fn WinDetailsRow(e: map, actions: list, open_event: string, thumb_url: st
     });
 
     let cells = [
-        name_cell,
-        ui.node("text", {
-            "text": type_lbl, "cls": "fmsp-win-col fmsp-win-col-type"
-        }, []),
-        ui.node("text", {
-            "text": size_lbl, "cls": "fmsp-win-col fmsp-win-col-size"
-        }, []),
-        ui.node("text", {
-            "text": mod_lbl, "cls": "fmsp-win-col fmsp-win-col-date"
-        }, []),
-        ui.row(btns, {
-            "cls": "fmsp-row-actions fmsp-win-col-acts", "gap": 2
-        }),
+    name_cell,
+    ui.node("text", {
+        "text": type_lbl, "cls": "fmsp-win-col fmsp-win-col-type"
+    }, []),
+    ui.node("text", {
+        "text": size_lbl, "cls": "fmsp-win-col fmsp-win-col-size"
+    }, []),
+    ui.node("text", {
+        "text": mod_lbl, "cls": "fmsp-win-col fmsp-win-col-date"
+    }, []),
+    ui.row(btns, {
+        "cls": "fmsp-row-actions fmsp-win-col-acts", "gap": 2
+    }),
     ];
     let row_props = {
         "cls": if is_selected {
@@ -278,7 +291,14 @@ public fn WinDetailsRow(e: map, actions: list, open_event: string, thumb_url: st
 }
 
 /// Windows Explorer-style Large Icons grid tile (shows real thumbnail for images).
-public fn WinGridTile(e: map, actions: list, open_event: string, thumb_url: string = "", select_mode: bool = false, is_selected: bool = false) -> map {
+public fn WinGridTile(
+    e: map,
+    actions: list,
+    open_event: string,
+    thumb_url: string = "",
+    select_mode: bool = false,
+    is_selected: bool = false
+) -> map {
     let name = string(e["name"]);
     let path = if e.has("path") {
         string(e["path"]) } else {
@@ -303,10 +323,18 @@ public fn WinGridTile(e: map, actions: list, open_event: string, thumb_url: stri
             btns.push(action_button(a, name));
         }
     }
+    let vthumb = if e.has("video_thumb_src") {
+        string(e["video_thumb_src"]) } else {
+        ""
+    };
     let visual = if thumb_url != "" {
         ui.image(thumb_url, {
             "cls": "fmsp-tile-thumb", "alt": name
         })
+    } elif vthumb != "" {
+        ui.html(
+            "<video class=\"fmsp-tile-thumb\" muted playsinline preload=\"metadata\" src=\"" + vthumb + "#t=0.5\"></video>"
+        )
     } else {
         ui.node("span", {
             "cls": tone_class(kind, is_dir_v) + " fmsp-icon-lg",
@@ -316,18 +344,15 @@ public fn WinGridTile(e: map, actions: list, open_event: string, thumb_url: stri
     };
     let body_kids = [];
     if select_mode {
-        body_kids.push(ui.row([
-            ui.node("span", {
-                "cls": if is_selected {
-                    "fmsp-chk fmsp-chk-on" } else {
-                    "fmsp-chk"
-                }
-            }, [ui.text(if is_selected {
-                "✓" } else {
-                ""
-            }, "caption")]),
-            ui.flex_spacer(),
-        ], {
+        body_kids.push(ui.row([ui.node("span", {
+            "cls": if is_selected {
+                "fmsp-chk fmsp-chk-on" } else {
+                "fmsp-chk"
+            }
+        }, [ui.text(if is_selected {
+            "✓" } else {
+            ""
+        }, "caption")]), ui.flex_spacer(),], {
             "cls": "fmsp-tile-chk-row"
         }));
     }
@@ -365,7 +390,8 @@ public fn WinGridTile(e: map, actions: list, open_event: string, thumb_url: stri
         "cls": if is_selected {
             "fmsp-win-tile fmsp-tile-selected" } else {
             "fmsp-win-tile"
-        },
+        }
+        ,
         "padding": 10
     };
     if path != "" {

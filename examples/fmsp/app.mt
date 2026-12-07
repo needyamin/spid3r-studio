@@ -123,6 +123,7 @@ public fn studio_app() {
     ["picker_up", fmsp_ctrl.on_picker_up],
     ["picker_exec", fmsp_ctrl.on_picker_exec],
     ["picker_mkdir_field", fmsp_ctrl.on_picker_mkdir_field],
+    ["picker_mkdir_toggle", fmsp_ctrl.on_picker_mkdir_toggle],
     ["picker_mkdir_exec", fmsp_ctrl.on_picker_mkdir_exec],
     ["picker_close", fmsp_ctrl.on_picker_close],
     ["remote_refresh", fmsp_ctrl.on_remote_refresh],

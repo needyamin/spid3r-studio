@@ -43,8 +43,14 @@ fn main() -> int {
     );
 
     // 3. url_decode_ascii turns percent-escapes into sanitizable chars
-    check(ls.url_decode_ascii("photo%201.png") == "photo_1.png", "url_decode_ascii decodes escapes");
-    check(ls.url_decode_ascii("plain.png") == "plain.png", "url_decode_ascii keeps plain names");
+    check(
+        ls.url_decode_ascii("photo%201.png") == "photo_1.png",
+        "url_decode_ascii decodes escapes"
+    );
+    check(
+        ls.url_decode_ascii("plain.png") == "plain.png",
+        "url_decode_ascii keeps plain names"
+    );
 
     // 4. page_html embeds the JS PUT upload UI
     let page = ls.page_html(8688, "tok123");
@@ -52,13 +58,19 @@ fn main() -> int {
         page.contains("fetch(") and page.contains("/upload/") and page.contains("type='file'") and page.contains("tok123") and page.contains("<video") and page.contains("<audio"),
         "page_html embeds full multimedia Web FM (upload, video, audio) with share token"
     );
-    check(ls.query_value("/upload/a.txt?token=tok123", "token") == "tok123", "query_value extracts a token");
+    check(
+        ls.query_value("/upload/a.txt?token=tok123", "token") == "tok123",
+        "query_value extracts a token"
+    );
     check(
         ls.guess_mime("clip.mp4") == "video/mp4" and ls.guess_mime("song.mp3") == "audio/mpeg" and ls.guess_mime("pic.webp") == "image/webp" and ls.guess_mime("doc.pdf") == "application/pdf",
         "guess_mime classifies video, audio, image, and PDF types"
     );
     let rng = ls.parse_byte_range("bytes=10-25", 100);
-    check(rng["has"] == true and int(rng["start"]) == 10 and int(rng["end"]) == 25, "parse_byte_range parses explicit Range header");
+    check(
+        rng["has"] == true and int(rng["start"]) == 10 and int(rng["end"]) == 25,
+        "parse_byte_range parses explicit Range header"
+    );
     let hx_round = ls.decode_hex_utf8(string(bytes("C:/Users/demo/my video.mp4").to_hex()));
     check(hx_round == "C:/Users/demo/my video.mp4", "decode_hex_utf8 round-trips paths with spaces");
 
@@ -84,9 +96,15 @@ fn main() -> int {
         );
 
         let no_tok = ns.request("GET", "http://127.0.0.1:8891/", null, null, null);
-        check(no_tok.is_ok() and int(no_tok.unwrap()["status"]) == 401, "GET without token is rejected");
+        check(
+            no_tok.is_ok() and int(no_tok.unwrap()["status"]) == 401,
+            "GET without token is rejected"
+        );
         let bad_tok = ns.request("GET", "http://127.0.0.1:8891/?token=wrong", null, null, null);
-        check(bad_tok.is_ok() and int(bad_tok.unwrap()["status"]) == 401, "GET with wrong token is rejected");
+        check(
+            bad_tok.is_ok() and int(bad_tok.unwrap()["status"]) == 401,
+            "GET with wrong token is rejected"
+        );
 
         let gr = ns.request("GET", "http://127.0.0.1:8891/?token=" + token, null, null, null);
         check(
@@ -106,7 +124,10 @@ fn main() -> int {
         check(pr.is_ok() and ns.ok_status(pr.unwrap()), "text PUT returns 2xx");
         check(file_exists(share_dir + "/test_upload.txt"), "uploaded text landed in share dir");
         let rd = read_file(share_dir + "/test_upload.txt");
-        check(rd.is_ok() and string(rd.unwrap()) == content, "uploaded text matches source");
+        check(
+            rd.is_ok() and string(rd.unwrap()) == content,
+            "uploaded text matches source"
+        );
 
         let dup = ns.request(
             "PUT",
@@ -115,10 +136,19 @@ fn main() -> int {
             "second write",
             null
         );
-        check(dup.is_ok() and ns.ok_status(dup.unwrap()), "duplicate upload is accepted with a new name");
-        check(file_exists(share_dir + "/test_upload (1).txt"), "duplicate upload is stored under a collision-free name");
+        check(
+            dup.is_ok() and ns.ok_status(dup.unwrap()),
+            "duplicate upload is accepted with a new name"
+        );
+        check(
+            file_exists(share_dir + "/test_upload (1).txt"),
+            "duplicate upload is stored under a collision-free name"
+        );
         let rd_after = read_file(share_dir + "/test_upload.txt");
-        check(rd_after.is_ok() and string(rd_after.unwrap()) == content, "original upload survives a duplicate attempt");
+        check(
+            rd_after.is_ok() and string(rd_after.unwrap()) == content,
+            "original upload survives a duplicate attempt"
+        );
 
         // 5b. Binary upload (real PNG) must survive byte-exact (BUG-40)
         let png = "examples/LiveTV/assets/icon-192.png";
@@ -139,32 +169,98 @@ fn main() -> int {
             check(file_exists(saved), "uploaded PNG landed in share dir");
             if file_exists(saved) {
                 let ssz = file_size(saved);
-                check(int(ssz.unwrap()) == orig, "binary upload is byte-exact (no UTF-8 corruption)");
+                check(
+                    int(ssz.unwrap()) == orig,
+                    "binary upload is byte-exact (no UTF-8 corruption)"
+                );
             }
         }
 
         // 5c. Missing body → 400
-        let er = ns.request("PUT", "http://127.0.0.1:8891/upload/empty.bin?token=" + token, map("Content-Type", "application/octet-stream"), "", null);
-        check(er.is_ok() and not ns.ok_status(er.unwrap()), "empty body rejected with 4xx");
+        let er = ns.request(
+            "PUT",
+            "http://127.0.0.1:8891/upload/empty.bin?token=" + token,
+            map("Content-Type", "application/octet-stream"),
+            "",
+            null
+        );
+        check(
+            er.is_ok() and not ns.ok_status(er.unwrap()),
+            "empty body rejected with 4xx"
+        );
 
         // 5d. Web File Manager REST API: list, mkdir, newfile, save, download, rename, delete, traversal guard
-        let lr = ns.request("GET", "http://127.0.0.1:8891/api/list?dir=&token=" + token, null, null, null);
-        check(lr.is_ok() and ns.ok_status(lr.unwrap()) and string(lr.unwrap()["body"]).contains("test_upload.txt"), "/api/list returns uploaded entries as JSON");
+        let lr = ns.request(
+            "GET",
+            "http://127.0.0.1:8891/api/list?dir=&token=" + token,
+            null,
+            null,
+            null
+        );
+        check(
+            lr.is_ok() and ns.ok_status(lr.unwrap()) and string(lr.unwrap()["body"]).contains("test_upload.txt"),
+            "/api/list returns uploaded entries as JSON"
+        );
 
-        let mk = ns.request("POST", "http://127.0.0.1:8891/api/mkdir?dir=&name=docs_sub&token=" + token, null, "", null);
-        check(mk.is_ok() and ns.ok_status(mk.unwrap()) and is_dir(share_dir + "/docs_sub"), "/api/mkdir creates subfolder");
+        let mk = ns.request(
+            "POST",
+            "http://127.0.0.1:8891/api/mkdir?dir=&name=docs_sub&token=" + token,
+            null,
+            "",
+            null
+        );
+        check(
+            mk.is_ok() and ns.ok_status(mk.unwrap()) and is_dir(share_dir + "/docs_sub"),
+            "/api/mkdir creates subfolder"
+        );
 
-        let nf = ns.request("POST", "http://127.0.0.1:8891/api/newfile?dir=docs_sub&name=note.md&token=" + token, null, "", null);
-        check(nf.is_ok() and ns.ok_status(nf.unwrap()) and file_exists(share_dir + "/docs_sub/note.md"), "/api/newfile creates document in subfolder");
+        let nf = ns.request(
+            "POST",
+            "http://127.0.0.1:8891/api/newfile?dir=docs_sub&name=note.md&token=" + token,
+            null,
+            "",
+            null
+        );
+        check(
+            nf.is_ok() and ns.ok_status(nf.unwrap()) and file_exists(share_dir + "/docs_sub/note.md"),
+            "/api/newfile creates document in subfolder"
+        );
 
-        let sv = ns.request("POST", "http://127.0.0.1:8891/api/save?path=docs_sub/note.md&token=" + token, map("Content-Type", "text/plain"), "# Hello Web FM", null);
-        check(sv.is_ok() and ns.ok_status(sv.unwrap()), "/api/save persists edited document");
+        let sv = ns.request(
+            "POST",
+            "http://127.0.0.1:8891/api/save?path=docs_sub/note.md&token=" + token,
+            map("Content-Type", "text/plain"),
+            "# Hello Web FM",
+            null
+        );
+        check(
+            sv.is_ok() and ns.ok_status(sv.unwrap()),
+            "/api/save persists edited document"
+        );
 
-        let dl = ns.request("GET", "http://127.0.0.1:8891/api/download?path=docs_sub/note.md&inline=1&token=" + token, null, null, null);
-        check(dl.is_ok() and ns.ok_status(dl.unwrap()) and string(dl.unwrap()["body"]) == "# Hello Web FM", "/api/download returns exact document content");
+        let dl = ns.request(
+            "GET",
+            "http://127.0.0.1:8891/api/download?path=docs_sub/note.md&inline=1&token=" + token,
+            null,
+            null,
+            null
+        );
+        check(
+            dl.is_ok() and ns.ok_status(dl.unwrap()) and string(dl.unwrap()["body"]) == "# Hello Web FM",
+            "/api/download returns exact document content"
+        );
 
-        let dl_rng = ns.request("GET", "http://127.0.0.1:8891/api/download?path=docs_sub/note.md&inline=1&token=" + token, map("Range", "bytes=0-6"), null, null);
-        check(dl_rng.is_ok() and int(dl_rng.unwrap()["status"]) == 206 and string(dl_rng.unwrap()["body"]) == "# Hello", "/api/download honors HTTP Range with 206 Partial Content");
+        let dl_rng = ns.request(
+            "GET",
+            "http://127.0.0.1:8891/api/download?path=docs_sub/note.md&inline=1&token=" + token,
+            map("Range", "bytes=0-6"),
+            null,
+            null
+        );
+        check(
+            dl_rng.is_ok() and int(dl_rng.unwrap()["status"]) == 206 and string(dl_rng.unwrap()["body"]) == "# Hello",
+            "/api/download honors HTTP Range with 206 Partial Content"
+        );
         if dl_rng.is_ok() {
             let hdrs = dl_rng.unwrap()["headers"];
             check(
@@ -173,14 +269,41 @@ fn main() -> int {
             );
         }
 
-        let rn = ns.request("POST", "http://127.0.0.1:8891/api/rename?path=docs_sub/note.md&name=renamed.md&token=" + token, null, "", null);
-        check(rn.is_ok() and ns.ok_status(rn.unwrap()) and file_exists(share_dir + "/docs_sub/renamed.md"), "/api/rename renames file");
+        let rn = ns.request(
+            "POST",
+            "http://127.0.0.1:8891/api/rename?path=docs_sub/note.md&name=renamed.md&token=" + token,
+            null,
+            "",
+            null
+        );
+        check(
+            rn.is_ok() and ns.ok_status(rn.unwrap()) and file_exists(share_dir + "/docs_sub/renamed.md"),
+            "/api/rename renames file"
+        );
 
-        let trav = ns.request("GET", "http://127.0.0.1:8891/api/list?dir=..&token=" + token, null, null, null);
-        check(trav.is_ok() and int(trav.unwrap()["status"]) == 400, "/api/list rejects path traversal");
+        let trav = ns.request(
+            "GET",
+            "http://127.0.0.1:8891/api/list?dir=..&token=" + token,
+            null,
+            null,
+            null
+        );
+        check(
+            trav.is_ok() and int(trav.unwrap()["status"]) == 400,
+            "/api/list rejects path traversal"
+        );
 
-        let dd = ns.request("POST", "http://127.0.0.1:8891/api/delete?path=docs_sub&token=" + token, null, "", null);
-        check(dd.is_ok() and ns.ok_status(dd.unwrap()) and not is_dir(share_dir + "/docs_sub"), "/api/delete recursively removes folder");
+        let dd = ns.request(
+            "POST",
+            "http://127.0.0.1:8891/api/delete?path=docs_sub&token=" + token,
+            null,
+            "",
+            null
+        );
+        check(
+            dd.is_ok() and ns.ok_status(dd.unwrap()) and not is_dir(share_dir + "/docs_sub"),
+            "/api/delete recursively removes folder"
+        );
     }
 
     // 6. stop: flag written, worker exits and clears it, port goes dead
@@ -198,7 +321,13 @@ fn main() -> int {
     }
     check(flag_gone, "worker exits and clears the stop flag");
     if flag_gone {
-        let fr = ns.request("GET", "http://127.0.0.1:8891/?token=" + token, null, null, map("timeout_ms", 3000));
+        let fr = ns.request(
+            "GET",
+            "http://127.0.0.1:8891/?token=" + token,
+            null,
+            null,
+            map("timeout_ms", 3000)
+        );
         check(fr.is_err(), "server refuses connections after stop");
     }
 
@@ -217,19 +346,32 @@ fn main() -> int {
             file_delete(share_dir + "/.share_stop");
         }
         dir_remove(share_dir);
-    } catch (_e) {}
+    } catch (_e) {
+    }
 
     // 7. Cloudflare Quick Tunnel URL extraction helper
     let sample_log = "2026-12-05T13:40:00Z INF Requesting new quick Tunnel on trycloudflare.com...\n"
-        + "2026-12-05T13:40:01Z INF https://api.trycloudflare.com checking edge\n"
-        + "2026-12-05T13:40:02Z INF +--------------------------------------------------------------------------------------------+\n"
-        + "2026-12-05T13:40:02Z INF |  Your quick Tunnel has been created! Visit it at:                                          |\n"
-        + "2026-12-05T13:40:02Z INF |  https://copper-river-alpha-912.trycloudflare.com                                          |\n";
+    + "2026-12-05T13:40:01Z INF https://api.trycloudflare.com checking edge\n"
+    + "2026-12-05T13:40:02Z INF +--------------------------------------------------------------------------------------------+\n"
+    + "2026-12-05T13:40:02Z INF |  Your quick Tunnel has been created! Visit it at:                                          |\n"
+    + "2026-12-05T13:40:02Z INF |  https://copper-river-alpha-912.trycloudflare.com                                          |\n";
     check(
         ls.extract_trycloudflare_url(sample_log) == "https://copper-river-alpha-912.trycloudflare.com",
         "extract_trycloudflare_url extracts quick tunnel URL and skips api.trycloudflare.com"
     );
-    check(ls.extract_trycloudflare_url("no tunnel here") == "", "extract_trycloudflare_url returns empty when absent");
+    check(
+        ls.extract_trycloudflare_url("no tunnel here") == "",
+        "extract_trycloudflare_url returns empty when absent"
+    );
+
+    // 8. Loopback Desktop Media Preview Server (127.0.0.1)
+    let pv_ok = ls.ensure_preview_server();
+    check(pv_ok == true, "ensure_preview_server binds loopback port");
+    let pv_url = ls.preview_url("examples/fmsp/assets/logo.svg");
+    check(
+        pv_url.starts_with("http://127.0.0.1:") and pv_url.contains("/media?t="),
+        "preview_url returns tokenized loopback URL"
+    );
 
     println("lanshare passed: " + string(pass_n) + "  failed: " + string(fail_n));
     return if fail_n > 0 {

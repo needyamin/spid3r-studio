@@ -80,27 +80,35 @@ public fn LocalView() -> map {
         }
     }
 
+    let os_filter_active = state.get_or("os_filter_active", false) == true;
+    let source_entries = if os_filter_active {
+        state.peek_list("os_filter_entries")
+    } else {
+        entries
+    };
     let visible = [];
-    for e in entries {
-        let is_d = e["is_dir"] == true;
-        let cat = entry_model.media_category(string(e["name"]), is_d);
-        if filter == "folders" and not is_d {
-            continue;
-        }
-        if filter == "files" and is_d {
-            continue;
-        }
-        if filter == "images" and cat != "image" {
-            continue;
-        }
-        if filter == "videos" and cat != "video" {
-            continue;
-        }
-        if filter == "audio" and cat != "audio" {
-            continue;
-        }
-        if filter == "docs" and cat != "doc" {
-            continue;
+    for e in source_entries {
+        if not os_filter_active {
+            let is_d = e["is_dir"] == true;
+            let cat = entry_model.media_category(string(e["name"]), is_d);
+            if filter == "folders" and not is_d {
+                continue;
+            }
+            if filter == "files" and is_d {
+                continue;
+            }
+            if filter == "images" and cat != "image" {
+                continue;
+            }
+            if filter == "videos" and cat != "video" {
+                continue;
+            }
+            if filter == "audio" and cat != "audio" {
+                continue;
+            }
+            if filter == "docs" and cat != "doc" {
+                continue;
+            }
         }
         if query == "" or string(e["name"]).lower().contains(query) {
             visible.push(e);
@@ -122,6 +130,16 @@ public fn LocalView() -> map {
         folder_title = "Recents";
     } elif filter == "favorites" {
         folder_title = "Favorites";
+    } elif os_filter_active and filter == "folders" {
+        folder_title = "All Folders";
+    } elif os_filter_active and filter == "images" {
+        folder_title = "All Images";
+    } elif os_filter_active and filter == "videos" {
+        folder_title = "All Videos";
+    } elif os_filter_active and filter == "audio" {
+        folder_title = "All Audio";
+    } elif os_filter_active and filter == "docs" {
+        folder_title = "All Documents";
     } elif filter == "folders" {
         folder_title = folder_title + " · Folders";
     } elif filter == "images" {
@@ -963,129 +981,206 @@ public fn LocalView() -> map {
         let p_dirs = state.get_list("picker_dirs");
         let p_loading = state.get_or("picker_loading", false) == true;
         let p_mode = string(state.get_or("picker_mode", ""));
+        let p_mkdir_open = state.get_or("picker_mkdir_open", false) == true;
         let is_pick_dest = p_mode == "pick_dest";
         let is_photos_paste = p_mode == "photos_paste";
-        let p_clip_n = photos_clip_ids.len();
         let is_cut_mode = if is_photos_paste {
             photos_clip_mode == "move"
         } else {
             string(state.get_or("clip_mode", "cut")) == "cut"
         };
-        let clip_list = state.get_list("clip_paths");
-        let move_cnt = if is_photos_paste {
-            p_clip_n
-        } elif clip_list.len() > 0 {
-            clip_list.len()
-        } else {
-            1
-        };
         let p_title = if is_pick_dest {
-            "Choose Import Destination"
-        } elif is_photos_paste and is_cut_mode {
-            "Move " + string(move_cnt) + " Photo(s) to Folder"
-        } elif is_photos_paste {
-            "Paste " + string(move_cnt) + " Photo(s) to Folder"
+            "Choose Folder"
         } elif is_cut_mode {
-            "Move " + string(move_cnt) + " item(s) — Destination"
+            "Move to"
+        } elif is_photos_paste {
+            "Paste to"
         } else {
-            "Copy " + string(move_cnt) + " item(s) — Destination"
+            "Copy to"
         };
         let p_btn = if is_pick_dest {
-            "Choose This Folder"
+            "Select"
         } elif is_cut_mode {
-            "📂 Move Here (" + string(move_cnt) + ")"
+            "Move"
+        } elif is_photos_paste {
+            "Paste"
         } else {
-            "📋 Paste Here (" + string(move_cnt) + ")"
+            "Copy"
         };
-        let p_crumbs = entry_model.breadcrumbs_of(p_path);
-        let p_crumb_nodes = [];
-        let pci = 0;
-        for pc in p_crumbs {
-            if pci > 0 {
-                p_crumb_nodes.push(ui.node("text", {
-                    "text": "›", "cls": "fmsp-crumb-sep"
-                }, []));
-            }
-            p_crumb_nodes.push(ui.button(string(pc["label"]), "picker_goto", "ghost", {
-                "arg": string(pc["path"]), "cls": "fmsp-crumb"
+        let p_is_root = p_path == "FMSP" or p_path == "/";
+        let root_card_rows = [];
+        if not p_is_root {
+            root_card_rows.push(ui.row([ui.node("text", {
+                "text": "‹", "cls": "fmsp-move-chev"
+            }, []), ui.node("span", {
+                "cls": "fmsp-move-ic fmsp-move-ic-root"
+            }, [ui.text("📁", "body")]), ui.column([ui.node("text", {
+                "text": entry_model.base_name(p_path), "cls": "fmsp-move-row-title"
+            }, []), ui.node("text", {
+                "text": p_path, "cls": "fmsp-move-row-sub"
+            }, []),], {
+                "cls": "grow", "gap": 0
+            }),], {
+                "cls": "fmsp-move-row",
+                "gap": 12,
+                "onTap": "picker_up",
+                "role": "button",
+                "tabindex": "0",
+                "aria_label": "Parent folder"
             }));
-            pci += 1;
+        } else {
+            root_card_rows.push(ui.row([ui.node("text", {
+                "text": "›", "cls": "fmsp-move-chev"
+            }, []), ui.node("span", {
+                "cls": "fmsp-move-ic fmsp-move-ic-root"
+            }, [ui.text("📁", "body")]), ui.node("text", {
+                "text": "My Files", "cls": "fmsp-move-row-title"
+            }, []),], {
+                "cls": "fmsp-move-row",
+                "gap": 12,
+                "onTap": "picker_goto",
+                "arg": p_path,
+                "role": "button",
+                "tabindex": "0",
+                "aria_label": "My Files"
+            }));
         }
-        let picker_rows = [];
         if not is_pick_dest and not is_photos_paste {
-            let photos_dest_lbl = if is_mobile and is_cut_mode {
-                "🖼 Move to iPhone Photos Gallery"
-            } elif is_mobile {
-                "🖼 Copy to iPhone Photos Gallery"
-            } else {
-                "🖼 Copy to Pictures Folder"
+            let photos_dest_lbl = if is_mobile {
+                "iPhone Photos Gallery" } else {
+                "Pictures Folder"
             };
-            let ext_dests = [
-            ui.button(photos_dest_lbl, "picker_to_photos", "primary", {
-                "cls": "fmsp-pill fmsp-pill-active"
-            }),
-            ];
+            root_card_rows.push(ui.row([ui.node("text", {
+                "text": "›", "cls": "fmsp-move-chev"
+            }, []), ui.node("span", {
+                "cls": "fmsp-move-ic fmsp-move-ic-photos"
+            }, [ui.text("🖼", "body")]), ui.node("text", {
+                "text": photos_dest_lbl, "cls": "fmsp-move-row-title"
+            }, []),], {
+                "cls": "fmsp-move-row",
+                "gap": 12,
+                "onTap": "picker_to_photos",
+                "role": "button",
+                "tabindex": "0",
+                "aria_label": photos_dest_lbl
+            }));
             if is_mobile {
-                ext_dests.push(ui.button("📱 Save to Apple Files", "picker_to_apple_files", "secondary", {
-                    "cls": "fmsp-pill"
+                root_card_rows.push(ui.row([ui.node("text", {
+                    "text": "›", "cls": "fmsp-move-chev"
+                }, []), ui.node("span", {
+                    "cls": "fmsp-move-ic"
+                }, [ui.text("📱", "body")]), ui.node("text", {
+                    "text": "Apple Files", "cls": "fmsp-move-row-title"
+                }, []),], {
+                    "cls": "fmsp-move-row",
+                    "gap": 12,
+                    "onTap": "picker_to_apple_files",
+                    "role": "button",
+                    "tabindex": "0",
+                    "aria_label": "Apple Files"
                 }));
             }
-            picker_rows.push(ui.row(ext_dests, {
-                "cls": "fmsp-picker-places", "gap": 6
-            }));
         }
-        if places.len() > 0 {
-            let pl_btns = [];
-            for pl in places {
-                pl_btns.push(ui.button(string(pl["icon"]) + " " + string(pl["label"]), "picker_goto", "secondary", {
-                    "arg": string(pl["path"]), "cls": "fmsp-pill"
-                }));
-            }
-            picker_rows.push(ui.row(pl_btns, {
-                "cls": "fmsp-picker-places", "gap": 6
-            }));
-        }
+
+        let folder_card_rows = [];
         if p_loading {
-            picker_rows.push(ui.spinner(20, "Loading folders…"));
+            folder_card_rows.push(ui.spinner(20, "Loading folders…"));
         } elif p_dirs.len() == 0 {
-            picker_rows.push(
-                ui.text(
-                    "No subfolders here — tap " + p_btn + " or create a new folder below.",
-                    "muted"
-                )
-            );
+            folder_card_rows.push(ui.node("text", {
+                "text": "No subfolders here — tap " + p_btn + " above or 📁+ to create one.",
+                "cls": "fmsp-move-empty"
+            }, []));
         } else {
             for d in p_dirs {
                 let dname = string(d["name"]);
                 let dpath = string(d["path"]);
-                picker_rows.push(ui.button("📁 " + dname, "picker_goto", "ghost", {
-                    "arg": dpath, "cls": "fmsp-picker-folder"
+                folder_card_rows.push(ui.row([ui.node("text", {
+                    "text": "›", "cls": "fmsp-move-chev"
+                }, []), ui.node("span", {
+                    "cls": "fmsp-move-ic fmsp-move-ic-folder"
+                }, [ui.text("📁", "body")]), ui.node("text", {
+                    "text": dname, "cls": "fmsp-move-row-title"
+                }, []),], {
+                    "cls": "fmsp-move-row",
+                    "gap": 12,
+                    "onTap": "picker_goto",
+                    "arg": dpath,
+                    "role": "button",
+                    "tabindex": "0",
+                    "aria_label": "Open " + dname
                 }));
             }
         }
-        page_kids.push(ui.sheet([ui.row([ui.column([ui.text(p_title, "title"), ui.text("Folder: " + p_path, "mono"),], {
-            "gap": 2, "cls": "grow"
-        }), ui.iconbutton("⬆", "picker_up", "surface", {
-            "aria_label": "Parent folder"
+
+        let move_body_kids = [
+        ui.row([ui.button("Cancel", "picker_close", "ghost", {
+            "cls": "fmsp-move-pill-btn"
+        }), ui.node("text", {
+            "text": p_title, "cls": "fmsp-move-title"
+        }, []), ui.row([ui.iconbutton("📁+", "picker_mkdir_toggle", "surface", {
+            "cls": "fmsp-move-circle-btn",
+            "aria_label": "New folder"
+        }), ui.button(p_btn, "picker_exec", "primary", {
+            "cls": "fmsp-move-action-btn"
         }),], {
             "gap": 8
-        }), ui.row(p_crumb_nodes, {
-            "cls": "fmsp-breadcrumbs fmsp-picker-crumbs", "gap": 2
-        }), ui.column(picker_rows, {
-            "cls": "fmsp-picker-list", "gap": 4
-        }), ui.form([ui.row([ui.input("New folder name", "picker_mkdir_field", string(state.get_or("picker_mkdir_name", "")), "text", {
-            "id": "picker-mkdir-input", "flex": 1
-        }), ui.button("+ Folder", "picker_mkdir_exec", "secondary", {
-            "cls": "fmsp-pill"
         }),], {
-            "gap": 6
-        }),], "picker_mkdir_exec"), ui.row([ui.button(p_btn, "picker_exec", "primary", {
-            "cls": "grow"
-        }), ui.button(if is_pick_dest {
-            "Cancel" } else {
-            "Paste Later"
-        }, "picker_close", "ghost"),], {
-            "gap": 8
+            "cls": "fmsp-move-header", "gap": 8
+        }),
+        ];
+
+        if p_mkdir_open {
+            move_body_kids.push(ui.form([ui.row([ui.input("New folder name", "picker_mkdir_field", string(state.get_or("picker_mkdir_name", "")), "text", {
+                "id": "picker-mkdir-input", "flex": 1
+            }), ui.button("Create", "picker_mkdir_exec", "primary", {
+                "cls": "fmsp-pill fmsp-pill-active"
+            }),], {
+                "gap": 6
+            }),], "picker_mkdir_exec"));
+        }
+
+        move_body_kids.push(ui.column(root_card_rows, {
+            "cls": "fmsp-move-group", "gap": 0
+        }));
+
+        move_body_kids.push(ui.node("text", {
+            "text": "FOLDERS", "cls": "fmsp-move-sec-head"
+        }, []));
+        move_body_kids.push(ui.column(folder_card_rows, {
+            "cls": "fmsp-move-group fmsp-move-scroll", "gap": 0
+        }));
+
+        if places.len() > 1 {
+            let pl_rows = [];
+            for pl in places {
+                let plbl = string(pl["label"]);
+                let ppath = string(pl["path"]);
+                pl_rows.push(ui.row([ui.node("text", {
+                    "text": "›", "cls": "fmsp-move-chev"
+                }, []), ui.node("span", {
+                    "cls": "fmsp-move-ic fmsp-move-ic-folder"
+                }, [ui.text(string(pl["icon"]), "body")]), ui.node("text", {
+                    "text": plbl, "cls": "fmsp-move-row-title"
+                }, []),], {
+                    "cls": "fmsp-move-row",
+                    "gap": 12,
+                    "onTap": "picker_goto",
+                    "arg": ppath,
+                    "role": "button",
+                    "tabindex": "0",
+                    "aria_label": plbl
+                }));
+            }
+            move_body_kids.push(ui.node("text", {
+                "text": "PLACES & DRIVES", "cls": "fmsp-move-sec-head"
+            }, []));
+            move_body_kids.push(ui.column(pl_rows, {
+                "cls": "fmsp-move-group fmsp-move-scroll-sm", "gap": 0
+            }));
+        }
+
+        page_kids.push(ui.sheet([ui.column(move_body_kids, {
+            "cls": "fmsp-move-sheet-inner", "gap": 12
         }),], {
             "onDismiss": "picker_close"
         }));

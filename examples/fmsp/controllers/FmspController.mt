@@ -403,6 +403,34 @@ public fn on_ios_fs_picker_listed(ev) {
     state.set("picker_loading", false);
 }
 
+fn attach_desktop_previews(items: list) -> list {
+    let ok_srv = share.ensure_preview_server();
+    if not ok_srv {
+        return items;
+    }
+    let out = [];
+    for item in items {
+        if item["is_dir"] != true {
+            let nm = string(item["name"]);
+            let cat = entry_model.media_category(nm, false);
+            let p = string(item["path"]);
+            if cat == "image" {
+                item["thumb_src"] = share.preview_url(p);
+            } elif cat == "video" {
+                let sz = if item.has("size") {
+                    int(item["size"]) } else {
+                    0
+                };
+                if sz > 0 and sz <= 52428800 {
+                    item["video_thumb_src"] = share.preview_url(p);
+                }
+            }
+        }
+        out.push(item);
+    }
+    return out;
+}
+
 fn refresh_local() {
     let dir = entry_model.normalize_path(
         string(state.get_or("local_path", cfg.downloads_dir()))
@@ -425,26 +453,8 @@ fn refresh_local() {
         let skey = string(state.get_or("local_sort_key", "name"));
         let sasc = state.get_or("local_sort_asc", true) == true;
         let sorted = entry_model.sort_entries_by(res["value"], skey, sasc);
-        // Attach lightweight cached base64 thumbnails (<= 48 KB, max 10 per folder)
-        // so desktop HTML frames stay tiny (< 30 KB) and zero-lag on every click.
-        let enriched = [];
-        let thumb_budget = 10;
-        for item in sorted {
-            if thumb_budget > 0 and item["is_dir"] != true and entry_model.media_category(string(item["name"]), false) == "image" {
-                let sz = if item.has("size") {
-                    int(item["size"]) } else {
-                    0
-                };
-                if sz > 0 and sz <= 49152 {
-                    let th = active_svc.read_thumb_data_url(string(item["path"]));
-                    if th != "" {
-                        item["thumb_src"] = th;
-                        thumb_budget -= 1;
-                    }
-                }
-            }
-            enriched.push(item);
-        }
+        // Attach zero-lag loopback preview URLs for images and videos (no base64 bloat).
+        let enriched = attach_desktop_previews(sorted);
         state.set("local_entries", enriched);
         state.set("local_ok", true);
     } else {
@@ -750,6 +760,20 @@ public fn on_local_filter(ev) {
     let filter = arg_of(ev);
     if filter == "all" or filter == "folders" or filter == "files" or filter == "recents" or filter == "favorites" or filter == "images" or filter == "videos" or filter == "audio" or filter == "docs" {
         state.set("local_filter", filter);
+        let is_os_cat = filter == "folders" or filter == "images" or filter == "videos" or filter == "audio" or filter == "docs";
+        if is_os_cat and active_svc != null and active_svc.has_native_fs() {
+            let skey = string(state.get_or("local_sort_key", "name"));
+            let sasc = state.get_or("local_sort_asc", true) == true;
+            let raw = active_svc.list_os_by_category(filter, 500, false);
+            state.set(
+                "os_filter_entries",
+                attach_desktop_previews(entry_model.sort_entries_by(raw, skey, sasc))
+            );
+            state.set("os_filter_active", true);
+        } else {
+            state.drop("os_filter_active");
+            state.drop("os_filter_entries");
+        }
     }
     state.drop("sidebar_open");
 }
@@ -1599,6 +1623,9 @@ public fn on_local_forward(_ev) {
 
 public fn on_local_goto(ev) {
     state.drop("sidebar_open");
+    state.drop("os_filter_active");
+    state.drop("os_filter_entries");
+    state.set("local_filter", "all");
     let target = arg_of(ev);
     if target != "" {
         switch_local(target);
@@ -1943,10 +1970,21 @@ public fn on_ios_fs_picker_mkdir_done(ev) {
     }
 }
 
+public fn on_picker_mkdir_toggle(_ev) {
+    let cur = state.get_or("picker_mkdir_open", false) == true;
+    if cur {
+        state.drop("picker_mkdir_open");
+        state.drop("picker_mkdir_name");
+    } else {
+        state.set("picker_mkdir_open", true);
+    }
+}
+
 public fn on_picker_close(_ev) {
     state.drop("move_picker_open");
     state.drop("picker_mode");
     state.drop("picker_dirs");
+    state.drop("picker_mkdir_open");
     state.drop("picker_mkdir_name");
     state.drop("picker_pending_dir");
     state.drop("picker_loading");

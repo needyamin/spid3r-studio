@@ -470,6 +470,38 @@ public fn runtime_js() -> string {
     } else if (!routeChanged && activeRec && ((!curDialog && !hadDialog) || (curDialog && hadDialog))) {
       restoreActive(root, activeRec);
     }
+    scheduleToastAutoDismiss(root);
+  }
+
+  var toastTimer = null;
+  var lastToastSig = '';
+  function scheduleToastAutoDismiss(root) {
+    var el = (root && root.querySelector) ? root.querySelector('.toast') : null;
+    if (!el) {
+      if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+      lastToastSig = '';
+      return;
+    }
+    var sig = String(el.textContent || '') + '|' + String(el.getAttribute('data-tap') || '');
+    if (sig === lastToastSig && toastTimer) { return; }
+    if (toastTimer) { clearTimeout(toastTimer); }
+    lastToastSig = sig;
+    toastTimer = setTimeout(function() {
+      toastTimer = null;
+      var cur = (root && root.querySelector) ? root.querySelector('.toast') : null;
+      if (!cur) { lastToastSig = ''; return; }
+      var curSig = String(cur.textContent || '') + '|' + String(cur.getAttribute('data-tap') || '');
+      if (curSig !== sig) { return; }
+      lastToastSig = '';
+      var sid = cur.getAttribute('data-tap');
+      if (sid) {
+        postUiWithFlush({ sid: sid, kind: 'tap', value: null, arg: cur.getAttribute('data-arg') });
+      } else {
+        cur.style.transition = 'opacity 220ms ease';
+        cur.style.opacity = '0';
+        cur.style.pointerEvents = 'none';
+      }
+    }, 3000);
   }
 
   function copyFallback(text) {

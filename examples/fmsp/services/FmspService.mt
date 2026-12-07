@@ -1071,6 +1071,168 @@ public class FmspService {
         });
     }
 
+    /// Scan all desktop OS user libraries (Desktop, Documents, Downloads, Pictures,
+    /// Videos, Music, App Files) for a category: folders | images | videos | audio | docs.
+    public fn list_os_by_category(
+        self,
+        category: string,
+        max_items: int = 300,
+        force: bool = false
+    ) -> list {
+        if not self.has_native_fs() {
+            return [];
+        }
+        let ckey = "os_cat:" + category;
+        if not force {
+            let cached = self.cache.get(ckey);
+            if cached != null and type_of(cached) == "list" {
+                return cached;
+            }
+        }
+        let skip_dirs = {
+            "node_modules": true,
+            ".git": true,
+            "target": true,
+            ".build": true,
+            "build": true,
+            "dist": true,
+            "venv": true,
+            ".venv": true,
+            "__pycache__": true,
+            "appdata": true,
+            "library": true,
+            "$recycle.bin": true,
+            "system volume information": true,
+            ".cache": true,
+            "cache": true,
+            "windows": true,
+            "program files": true,
+            "program files (x86)": true,
+            "programdata": true,
+            "recovery": true,
+            "perflogs": true,
+            "msocache": true,
+            "intel": true,
+            "amd": true,
+            "nvidia": true,
+            "system": true,
+            "applications": true,
+            "usr": true,
+            "bin": true,
+            "sbin": true,
+            "var": true,
+            "dev": true,
+            "proc": true,
+            "sys": true,
+            "private": true,
+        };
+        let want_cat = if category == "images" {
+            "image"
+        } elif category == "videos" {
+            "video"
+        } elif category == "audio" {
+            "audio"
+        } elif category == "docs" {
+            "doc"
+        } else {
+            "folders"
+        };
+        let queue = [];
+        let seen_dirs = {
+        };
+        let seen_items = {
+        };
+        for pl in self.system_places() {
+            let pp = entry_model.normalize_path(string(pl["path"]));
+            let plk = pp.lower();
+            if pp != "" and is_dir(pp) and not seen_dirs.has(plk) {
+                seen_dirs[plk] = true;
+                queue.push({
+                    "dir": pp, "depth": 0
+                });
+            }
+        }
+        for drv in self.all_os_drives() {
+            let dp = entry_model.normalize_path(string(drv["path"]));
+            let dlk = dp.lower();
+            if dp != "" and is_dir(dp) and not seen_dirs.has(dlk) {
+                seen_dirs[dlk] = true;
+                queue.push({
+                    "dir": dp, "depth": 0
+                });
+            }
+        }
+        let out = [];
+        let qi = 0;
+        let max_dirs = 600;
+        let dirs_visited = 0;
+        while qi < queue.len() and out.len() < max_items and dirs_visited < max_dirs {
+            let cur = queue[qi];
+            qi += 1;
+            let dir = string(cur["dir"]);
+            let depth = int(cur["depth"]);
+            dirs_visited += 1;
+            let lr = list_dir(dir);
+            if lr.is_err() {
+                continue;
+            }
+            for raw in lr.unwrap() {
+                if out.len() >= max_items {
+                    break;
+                }
+                let name = string(raw);
+                if name == "" or name.starts_with(".") {
+                    continue;
+                }
+                let full = entry_model.join_path(dir, name);
+                let lk = full.lower();
+                if seen_items.has(lk) {
+                    continue;
+                }
+                let is_d = is_dir(full);
+                if is_d {
+                    let lname = name.lower();
+                    if skip_dirs.has(lname) {
+                        continue;
+                    }
+                    if want_cat == "folders" {
+                        seen_items[lk] = true;
+                        let mt = 0;
+                        let mr = file_mtime(full);
+                        if mr.is_ok() {
+                            mt = int(mr.unwrap());
+                        }
+                        out.push(entry_model.make_entry(name, true, 0, full, mt));
+                    }
+                    if depth < 3 and not seen_dirs.has(lk) {
+                        seen_dirs[lk] = true;
+                        queue.push({
+                            "dir": full, "depth": depth + 1
+                        });
+                    }
+                } elif want_cat != "folders" {
+                    let mc = entry_model.media_category(name, false);
+                    if mc == want_cat {
+                        seen_items[lk] = true;
+                        let sz = 0;
+                        let sr = file_size(full);
+                        if sr.is_ok() {
+                            sz = int(sr.unwrap());
+                        }
+                        let mt = 0;
+                        let mr = file_mtime(full);
+                        if mr.is_ok() {
+                            mt = int(mr.unwrap());
+                        }
+                        out.push(entry_model.make_entry(name, false, sz, full, mt));
+                    }
+                }
+            }
+        }
+        self.cache.set(ckey, out);
+        return out;
+    }
+
     /// Detailed metadata for the Properties dialog / Document Inspector.
     public fn file_properties(self, path: string) -> map {
         let p = entry_model.normalize_path(path);
@@ -1158,6 +1320,40 @@ public class FmspService {
 
     /// Discover standard user folders (including OneDrive-redirected Desktop/Documents/Pictures)
     /// & Windows drives (on Web/WASM returns Virtual Documents places).
+    /// Return all mounted OS drives (C:..Z: on Windows, /Volumes/* on macOS).
+    public fn all_os_drives(self) -> list {
+        if not self.has_native_fs() {
+            return [];
+        }
+        let out = [];
+        let letters = ["C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"];
+        for ch in letters {
+            let drv = ch + ":/";
+            if is_dir(drv) {
+                out.push({
+                    "label": "Local Disk (" + ch + ":)", "icon": "💾", "path": drv
+                });
+            }
+        }
+        if is_dir("/Volumes") {
+            let vr = list_dir("/Volumes");
+            if vr.is_ok() {
+                for vname in vr.unwrap() {
+                    let vn = string(vname);
+                    if vn != "" and not vn.starts_with(".") {
+                        let vp = "/Volumes/" + vn;
+                        if is_dir(vp) {
+                            out.push({
+                                "label": vn, "icon": "💾", "path": vp
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     public fn system_places(self) -> list {
         if not self.has_native_fs() {
             return [
@@ -1238,14 +1434,12 @@ public class FmspService {
                     }
                 }
             }
-            let drives = ["C:/", "D:/", "E:/", "F:/"];
-            for drv in drives {
-                let lk = drv.lower();
-                if is_dir(drv) and not seen.has(lk) {
+            for drv in self.all_os_drives() {
+                let dp = entry_model.normalize_path(string(drv["path"]));
+                let lk = dp.lower();
+                if is_dir(dp) and not seen.has(lk) {
                     seen[lk] = true;
-                    places.push({
-                        "label": "Drive " + drv.slice(0, 2), "icon": "💾", "path": drv
-                    });
+                    places.push(drv);
                 }
             }
         } catch (_e) {

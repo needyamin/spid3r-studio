@@ -600,7 +600,7 @@ fn progress_html(n: map) -> string {
 }
 
 fn image_html(n: map) -> string {
-    return "<img" + attrs(n, "img") + " src=\"" + U.esc_attr(U.safe_url(U.s(n, "src"))) + "\" alt=\"" + U.esc_attr(U.s(n, "alt")) + "\">";
+    return "<img" + attrs(n, "img") + " loading=\"lazy\" decoding=\"async\" src=\"" + U.esc_attr(U.safe_url(U.s(n, "src"))) + "\" alt=\"" + U.esc_attr(U.s(n, "alt")) + "\">";
 }
 
 fn avatar_html(n: map) -> string {

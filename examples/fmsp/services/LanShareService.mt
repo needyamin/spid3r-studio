@@ -280,7 +280,8 @@ fn make_share_token() -> string {
         if rb.is_ok() {
             return string(rb.unwrap().to_hex());
         }
-    } catch (_e) {}
+    } catch (_e) {
+    }
     return "";
 }
 
@@ -682,55 +683,55 @@ window.addEventListener('drop',e=>{e.preventDefault();$('dz').classList.remove('
 loadDir('');"#;
 
     return "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
-        + "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover'>"
-        + "<meta name='apple-mobile-web-app-capable' content='yes'>"
-        + "<meta name='apple-mobile-web-app-status-bar-style' content='default'>"
-        + "<meta name='apple-mobile-web-app-title' content='FMSP Share'>"
-        + "<meta name='theme-color' content='#007AFF'>"
-        + "<title>FMSP Share — Web File Manager</title>"
-        + "<style>" + css + "</style></head><body>"
-        + "<div class='wrap'>"
-        + "<aside class='side'>"
-        + "<div class='brand'><div class='brand-ic'>📁</div><div><div class='brand-t'>FMSP Share</div><div class='brand-s'>Wi-Fi File Manager · :" + string(port) + "</div></div></div>"
-        + "<div class='sh'>My Files</div>"
-        + "<div class='nav-group'>"
-        + "<button class='nav-item active' data-f='all' onclick=\"setFilter('all')\">🗂 All Files <span class='nav-cnt' id='cnt-all'>0</span></button>"
-        + "<button class='nav-item' data-f='folders' onclick=\"setFilter('folders')\">📁 Folders <span class='nav-cnt' id='cnt-folders'>0</span></button>"
-        + "<button class='nav-item' data-f='images' onclick=\"setFilter('images')\">🖼 Images <span class='nav-cnt' id='cnt-images'>0</span></button>"
-        + "<button class='nav-item' data-f='videos' onclick=\"setFilter('videos')\">🎬 Videos <span class='nav-cnt' id='cnt-videos'>0</span></button>"
-        + "<button class='nav-item' data-f='audio' onclick=\"setFilter('audio')\">🎵 Audio <span class='nav-cnt' id='cnt-audio'>0</span></button>"
-        + "<button class='nav-item' data-f='docs' onclick=\"setFilter('docs')\">📄 Documents</button>"
-        + "<button class='nav-item' data-f='archives' onclick=\"setFilter('archives')\">🗜 Archives</button>"
-        + "</div>"
-        + "<div class='dropzone' id='dz'><b>Drop files here</b><div style='margin:4px 0 10px'>Instant Wi-Fi upload into current folder</div>"
-        + "<button class='btn btn-p' onclick=\"document.getElementById('f').click()\">+ Choose Files</button></div>"
-        + "</aside>"
-        + "<main class='main'>"
-        + "<div class='top'>"
-        + "<div class='top-l'><button class='icbtn' title='Up' onclick='goUp()'>⬆</button><div class='title' id='ftitle'>Shared Folder</div></div>"
-        + "<div class='top-r'><div class='search'>🔍<input type='search' placeholder='Search files…' oninput='query=this.value.toLowerCase();render()'></div>"
-        + "<button class='icbtn' title='Refresh' onclick='loadDir(curDir)'>🔄</button></div>"
-        + "</div>"
-        + "<div class='crumbs' id='crumbs'></div>"
-        + "<div class='bar'>"
-        + "<div class='grp'>"
-        + "<button class='btn btn-p' onclick=\"document.getElementById('f').click()\">⬆ Upload</button>"
-        + "<button class='btn btn-s' onclick='mkFolder()'>+ Folder</button>"
-        + "<button class='btn btn-s' onclick='mkFile()'>+ Document</button>"
-        + "<input type='file' id='f' multiple style='display:none' onchange='uploadFiles(this.files);this.value=\"\"'>"
-        + "</div>"
-        + "<div class='grp'>"
-        + "<button class='btn btn-s on' id='s-name' onclick=\"setSort('name')\">Name ↑</button>"
-        + "<button class='btn btn-s' id='s-size' onclick=\"setSort('size')\">Size</button>"
-        + "<button class='btn btn-s' id='s-mtime' onclick=\"setSort('mtime')\">Date</button>"
-        + "<div class='seg'><button id='v-list' class='on' onclick=\"setView('list')\">☰ List</button><button id='v-grid' onclick=\"setView('grid')\">⊞ Grid</button></div>"
-        + "</div></div>"
-        + "<div class='viewer' id='viewer' style='display:none'></div>"
-        + "<div id='listing'></div>"
-        + "<div class='status'><span id='st-left'>0 items</span><span>FMSP Wi-Fi Transfer · Port " + string(port) + "</span></div>"
-        + "</main></div>"
-        + "<div class='toast' id='toast'></div>"
-        + "<script>" + js + "</script></body></html>";
+    + "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover'>"
+    + "<meta name='apple-mobile-web-app-capable' content='yes'>"
+    + "<meta name='apple-mobile-web-app-status-bar-style' content='default'>"
+    + "<meta name='apple-mobile-web-app-title' content='FMSP Share'>"
+    + "<meta name='theme-color' content='#007AFF'>"
+    + "<title>FMSP Share — Web File Manager</title>"
+    + "<style>" + css + "</style></head><body>"
+    + "<div class='wrap'>"
+    + "<aside class='side'>"
+    + "<div class='brand'><div class='brand-ic'>📁</div><div><div class='brand-t'>FMSP Share</div><div class='brand-s'>Wi-Fi File Manager · :" + string(port) + "</div></div></div>"
+    + "<div class='sh'>My Files</div>"
+    + "<div class='nav-group'>"
+    + "<button class='nav-item active' data-f='all' onclick=\"setFilter('all')\">🗂 All Files <span class='nav-cnt' id='cnt-all'>0</span></button>"
+    + "<button class='nav-item' data-f='folders' onclick=\"setFilter('folders')\">📁 Folders <span class='nav-cnt' id='cnt-folders'>0</span></button>"
+    + "<button class='nav-item' data-f='images' onclick=\"setFilter('images')\">🖼 Images <span class='nav-cnt' id='cnt-images'>0</span></button>"
+    + "<button class='nav-item' data-f='videos' onclick=\"setFilter('videos')\">🎬 Videos <span class='nav-cnt' id='cnt-videos'>0</span></button>"
+    + "<button class='nav-item' data-f='audio' onclick=\"setFilter('audio')\">🎵 Audio <span class='nav-cnt' id='cnt-audio'>0</span></button>"
+    + "<button class='nav-item' data-f='docs' onclick=\"setFilter('docs')\">📄 Documents</button>"
+    + "<button class='nav-item' data-f='archives' onclick=\"setFilter('archives')\">🗜 Archives</button>"
+    + "</div>"
+    + "<div class='dropzone' id='dz'><b>Drop files here</b><div style='margin:4px 0 10px'>Instant Wi-Fi upload into current folder</div>"
+    + "<button class='btn btn-p' onclick=\"document.getElementById('f').click()\">+ Choose Files</button></div>"
+    + "</aside>"
+    + "<main class='main'>"
+    + "<div class='top'>"
+    + "<div class='top-l'><button class='icbtn' title='Up' onclick='goUp()'>⬆</button><div class='title' id='ftitle'>Shared Folder</div></div>"
+    + "<div class='top-r'><div class='search'>🔍<input type='search' placeholder='Search files…' oninput='query=this.value.toLowerCase();render()'></div>"
+    + "<button class='icbtn' title='Refresh' onclick='loadDir(curDir)'>🔄</button></div>"
+    + "</div>"
+    + "<div class='crumbs' id='crumbs'></div>"
+    + "<div class='bar'>"
+    + "<div class='grp'>"
+    + "<button class='btn btn-p' onclick=\"document.getElementById('f').click()\">⬆ Upload</button>"
+    + "<button class='btn btn-s' onclick='mkFolder()'>+ Folder</button>"
+    + "<button class='btn btn-s' onclick='mkFile()'>+ Document</button>"
+    + "<input type='file' id='f' multiple style='display:none' onchange='uploadFiles(this.files);this.value=\"\"'>"
+    + "</div>"
+    + "<div class='grp'>"
+    + "<button class='btn btn-s on' id='s-name' onclick=\"setSort('name')\">Name ↑</button>"
+    + "<button class='btn btn-s' id='s-size' onclick=\"setSort('size')\">Size</button>"
+    + "<button class='btn btn-s' id='s-mtime' onclick=\"setSort('mtime')\">Date</button>"
+    + "<div class='seg'><button id='v-list' class='on' onclick=\"setView('list')\">☰ List</button><button id='v-grid' onclick=\"setView('grid')\">⊞ Grid</button></div>"
+    + "</div></div>"
+    + "<div class='viewer' id='viewer' style='display:none'></div>"
+    + "<div id='listing'></div>"
+    + "<div class='status'><span id='st-left'>0 items</span><span>FMSP Wi-Fi Transfer · Port " + string(port) + "</span></div>"
+    + "</main></div>"
+    + "<div class='toast' id='toast'></div>"
+    + "<script>" + js + "</script></body></html>";
 }
 
 // ---------------------------------------------------------------------------
@@ -757,7 +758,8 @@ public fn lan_ip() -> string {
                 }
             }
         }
-    } catch (_e) {}
+    } catch (_e) {
+    }
     return "127.0.0.1";
 }
 
@@ -789,7 +791,8 @@ public fn start(share_dir: string, port: int, token: string = "") -> map {
     let actual_port = port;
     let attempt = 0;
     while attempt <= MAX_PORT_PROBES {
-        let lr = ns.tp_listen("0.0.0.0", actual_port, {});
+        let lr = ns.tp_listen("0.0.0.0", actual_port, {
+        });
         if lr.is_ok() {
             listener = lr.unwrap();
             break;
@@ -806,15 +809,21 @@ public fn start(share_dir: string, port: int, token: string = "") -> map {
         );
     }
     let link = "http://" + lan_ip() + ":" + string(actual_port);
-    spawn(fn() {
+    spawn (fn() {
         worker_loop(listener, share_dir, actual_port, share_token);
     });
-    return errors.ok_result(map(
-        "link", link + "/?token=" + share_token,
-        "port", actual_port,
-        "dir", share_dir,
-        "token", share_token
-    ));
+    return errors.ok_result(
+        map(
+            "link",
+            link + "/?token=" + share_token,
+            "port",
+            actual_port,
+            "dir",
+            share_dir,
+            "token",
+            share_token
+        )
+    );
 }
 
 /// Start a localhost-only (127.0.0.1) tokenized HTTP Range media preview server
@@ -831,7 +840,8 @@ public fn start_local_media(token: string = "") -> map {
     let actual_port = MEDIA_PORT_START;
     let attempt = 0;
     while attempt <= MAX_PORT_PROBES {
-        let lr = ns.tp_listen("127.0.0.1", actual_port, {});
+        let lr = ns.tp_listen("127.0.0.1", actual_port, {
+        });
         if lr.is_ok() {
             listener = lr.unwrap();
             break;
@@ -840,28 +850,37 @@ public fn start_local_media(token: string = "") -> map {
         actual_port += 1;
     }
     if listener == null {
-        return errors.err_result(errors.make("E_MEDIA_BIND", "no free loopback port for media preview"));
+        return errors.err_result(
+            errors.make("E_MEDIA_BIND", "no free loopback port for media preview")
+        );
     }
-    spawn(fn() {
+    spawn (fn() {
         media_worker_loop(listener, mtok);
     });
-    return errors.ok_result(map(
-        "base", "http://127.0.0.1:" + string(actual_port),
-        "port", actual_port,
-        "token", mtok
-    ));
+    return errors.ok_result(
+        map(
+            "base",
+            "http://127.0.0.1:" + string(actual_port),
+            "port",
+            actual_port,
+            "token",
+            mtok
+        )
+    );
 }
 
 fn media_worker_loop(listener: map, token: string) {
     let running = true;
     while running {
-        let ar = ns.tp_accept_timeout(listener, ACCEPT_WAIT_MS, {});
+        let ar = ns.tp_accept_timeout(listener, ACCEPT_WAIT_MS, {
+        });
         if ar.is_ok() {
             let conn = ar.unwrap();
-            spawn(fn() {
+            spawn (fn() {
                 try {
                     route_media_request(conn, token);
-                } catch (_e) {}
+                } catch (_e) {
+                }
                 ns.tp_close(conn);
             });
         } else {
@@ -876,14 +895,15 @@ fn media_worker_loop(listener: map, token: string) {
 
 fn send_cors_preflight(conn: map) {
     let head = "HTTP/1.1 204 No Content\r\n"
-        + "Access-Control-Allow-Origin: *\r\n"
-        + "Access-Control-Allow-Methods: GET, POST, PUT, HEAD, OPTIONS\r\n"
-        + "Access-Control-Allow-Headers: Range, Content-Type\r\n"
-        + "Access-Control-Allow-Private-Network: true\r\n"
-        + "Cross-Origin-Resource-Policy: cross-origin\r\n"
-        + "Content-Length: 0\r\n"
-        + "Connection: close\r\n\r\n";
-    ns.tp_write(conn, head, {});
+    + "Access-Control-Allow-Origin: *\r\n"
+    + "Access-Control-Allow-Methods: GET, POST, PUT, HEAD, OPTIONS\r\n"
+    + "Access-Control-Allow-Headers: Range, Content-Type\r\n"
+    + "Access-Control-Allow-Private-Network: true\r\n"
+    + "Cross-Origin-Resource-Policy: cross-origin\r\n"
+    + "Content-Length: 0\r\n"
+    + "Connection: close\r\n\r\n";
+    ns.tp_write(conn, head, {
+    });
 }
 
 fn route_media_request(conn: map, token: string) {
@@ -947,7 +967,11 @@ public fn stop(share_dir: string) -> map {
     let wr = write_file(stop_flag_path(share_dir), "stop");
     if wr.is_err() {
         return errors.err_result(
-            errors.make("E_LANSHARE_STOP", "cannot write stop flag", string(wr.unwrap_err()))
+            errors.make(
+                "E_LANSHARE_STOP",
+                "cannot write stop flag",
+                string(wr.unwrap_err())
+            )
         );
     }
     let waited = 0;
@@ -967,10 +991,11 @@ fn worker_loop(listener: map, share_dir: string, port: int, token: string) {
     let flag = stop_flag_path(share_dir);
     let running = true;
     while running {
-        let ar = ns.tp_accept_timeout(listener, ACCEPT_WAIT_MS, {});
+        let ar = ns.tp_accept_timeout(listener, ACCEPT_WAIT_MS, {
+        });
         if ar.is_ok() {
             let conn = ar.unwrap();
-            spawn(fn() {
+            spawn (fn() {
                 serve_conn(conn, share_dir, port, token);
             });
         } else {
@@ -983,7 +1008,8 @@ fn worker_loop(listener: map, share_dir: string, port: int, token: string) {
     ns.tp_close(listener);
     try {
         file_delete(flag);
-    } catch (_e) {}
+    } catch (_e) {
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -993,7 +1019,8 @@ fn worker_loop(listener: map, share_dir: string, port: int, token: string) {
 fn serve_conn(conn: map, share_dir: string, port: int, token: string) {
     try {
         route_request(conn, share_dir, port, token);
-    } catch (_e) {}
+    } catch (_e) {
+    }
     ns.tp_close(conn);
 }
 
@@ -1047,7 +1074,8 @@ fn route_request(conn: map, share_dir: string, port: int, token: string) {
         return;
     }
     if wants_continue {
-        ns.tp_write(conn, "HTTP/1.1 100 Continue\r\n\r\n", {});
+        ns.tp_write(conn, "HTTP/1.1 100 Continue\r\n\r\n", {
+        });
     }
     let route = strip_query(path);
     if (method == "PUT" or method == "POST") and route.starts_with("/upload") {
@@ -1086,7 +1114,8 @@ fn read_head_raw(conn: map, deadline: int) -> string {
     let head = "";
     let i = 0;
     while i < MAX_HEAD_BYTES and now_ms() < deadline {
-        let r = ns.tp_read_exact(conn, 1, {});
+        let r = ns.tp_read_exact(conn, 1, {
+        });
         if r.is_err() {
             break;
         }
@@ -1110,7 +1139,14 @@ fn parse_int_safe(text: string) -> int {
 }
 
 /// Binary-safe chunked HTTP file streamer with full 206 Partial Content Range support.
-fn stream_file_response(conn: map, full: string, fname: string, range_hdr: string, inline_v: bool, head_only: bool) {
+fn stream_file_response(
+    conn: map,
+    full: string,
+    fname: string,
+    range_hdr: string,
+    inline_v: bool,
+    head_only: bool
+) {
     let sr = file_size(full);
     if sr.is_err() {
         send_response(conn, 404, "Not found");
@@ -1141,21 +1177,22 @@ fn stream_file_response(conn: map, full: string, fname: string, range_hdr: strin
         "HTTP/1.1 200 OK\r\n"
     };
     let head = status_line
-        + "Content-Type: " + mime + "\r\n"
-        + "Content-Disposition: " + disp + "\r\n"
-        + "Accept-Ranges: bytes\r\n"
-        + "Access-Control-Allow-Origin: *\r\n"
-        + "Access-Control-Allow-Headers: Range\r\n"
-        + "Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n"
-        + "Access-Control-Allow-Private-Network: true\r\n"
-        + "Cross-Origin-Resource-Policy: cross-origin\r\n"
-        + "X-Content-Type-Options: nosniff\r\n"
-        + "Cache-Control: no-store\r\n";
+    + "Content-Type: " + mime + "\r\n"
+    + "Content-Disposition: " + disp + "\r\n"
+    + "Accept-Ranges: bytes\r\n"
+    + "Access-Control-Allow-Origin: *\r\n"
+    + "Access-Control-Allow-Headers: Range\r\n"
+    + "Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n"
+    + "Access-Control-Allow-Private-Network: true\r\n"
+    + "Cross-Origin-Resource-Policy: cross-origin\r\n"
+    + "X-Content-Type-Options: nosniff\r\n"
+    + "Cache-Control: no-store\r\n";
     if use_partial {
         head = head + "Content-Range: bytes " + string(start) + "-" + string(end) + "/" + string(total) + "\r\n";
     }
     head = head + "Content-Length: " + string(send_len) + "\r\nConnection: close\r\n\r\n";
-    ns.tp_write(conn, head, {});
+    ns.tp_write(conn, head, {
+    });
     if head_only or send_len <= 0 {
         return;
     }
@@ -1183,27 +1220,33 @@ fn stream_file_response(conn: map, full: string, fname: string, range_hdr: strin
             if got <= 0 {
                 break;
             }
-            let wr = ns.tp_write_bytes(conn, chunk, {});
+            let wr = ns.tp_write_bytes(conn, chunk, {
+            });
             if wr.is_err() {
                 break;
             }
             left -= got;
         }
-    } catch (_e) {}
+    } catch (_e) {
+    }
     let _ = file_close(fd);
 }
 
 fn handle_api_list(conn: map, path: string, share_dir: string) {
     let r = resolve_jailed(share_dir, query_value(path, "dir"));
     if r["ok"] != true or not is_dir(string(r["full"])) {
-        send_json(conn, 400, json_write({"ok": false, "error": "invalid folder"}));
+        send_json(conn, 400, json_write({
+            "ok": false, "error": "invalid folder"
+        }));
         return;
     }
     let dir_full = string(r["full"]);
     let dir_rel = string(r["rel"]);
     let ld = list_dir(dir_full);
     if ld.is_err() {
-        send_json(conn, 500, json_write({"ok": false, "error": "cannot read folder"}));
+        send_json(conn, 500, json_write({
+            "ok": false, "error": "cannot read folder"
+        }));
         return;
     }
     let out = [];
@@ -1226,22 +1269,32 @@ fn handle_api_list(conn: map, path: string, share_dir: string) {
                 if sr.is_ok() {
                     sz = int(sr.unwrap());
                 }
-            } catch (_e) {}
+            } catch (_e) {
+            }
         }
         try {
             let mr = file_mtime(full);
             if mr.is_ok() {
                 mt = int(mr.unwrap());
             }
-        } catch (_e) {}
+        } catch (_e) {
+        }
         out.push({
             "name": name, "is_dir": is_d, "size": sz, "mtime": mt, "path": rel
         });
     }
-    send_json(conn, 200, json_write({"ok": true, "dir": dir_rel, "entries": out}));
+    send_json(conn, 200, json_write({
+        "ok": true, "dir": dir_rel, "entries": out
+    }));
 }
 
-fn handle_api_download(conn: map, path: string, share_dir: string, range_hdr: string, head_only: bool) {
+fn handle_api_download(
+    conn: map,
+    path: string,
+    share_dir: string,
+    range_hdr: string,
+    head_only: bool
+) {
     let r = resolve_jailed(share_dir, query_value(path, "path"));
     if r["ok"] != true or string(r["rel"]) == "" or not is_file(string(r["full"])) {
         send_response(conn, 404, "Not found");
@@ -1262,36 +1315,50 @@ fn handle_api_mkdir(conn: map, path: string, share_dir: string) {
     let r = resolve_jailed(share_dir, query_value(path, "dir"));
     let name = decode_uri_param(query_value(path, "name")).trim();
     if r["ok"] != true or not is_safe_segment(name) {
-        send_json(conn, 400, json_write({"ok": false, "error": "invalid folder name"}));
+        send_json(conn, 400, json_write({
+            "ok": false, "error": "invalid folder name"
+        }));
         return;
     }
     let target = string(r["full"]) + "/" + name;
     let cr = dir_create(target);
     if cr.is_err() {
-        send_json(conn, 500, json_write({"ok": false, "error": "could not create folder"}));
+        send_json(conn, 500, json_write({
+            "ok": false, "error": "could not create folder"
+        }));
         return;
     }
-    send_json(conn, 200, json_write({"ok": true}));
+    send_json(conn, 200, json_write({
+        "ok": true
+    }));
 }
 
 fn handle_api_newfile(conn: map, path: string, share_dir: string) {
     let r = resolve_jailed(share_dir, query_value(path, "dir"));
     let name = decode_uri_param(query_value(path, "name")).trim();
     if r["ok"] != true or not is_safe_segment(name) {
-        send_json(conn, 400, json_write({"ok": false, "error": "invalid file name"}));
+        send_json(conn, 400, json_write({
+            "ok": false, "error": "invalid file name"
+        }));
         return;
     }
     let target = string(r["full"]) + "/" + name;
     if file_exists(target) or is_dir(target) {
-        send_json(conn, 409, json_write({"ok": false, "error": "item already exists"}));
+        send_json(conn, 409, json_write({
+            "ok": false, "error": "item already exists"
+        }));
         return;
     }
     let wr = write_file(target, "");
     if wr.is_err() {
-        send_json(conn, 500, json_write({"ok": false, "error": "could not create file"}));
+        send_json(conn, 500, json_write({
+            "ok": false, "error": "could not create file"
+        }));
         return;
     }
-    send_json(conn, 200, json_write({"ok": true}));
+    send_json(conn, 200, json_write({
+        "ok": true
+    }));
 }
 
 fn parse_hex_int(s: string) -> int {
@@ -1323,7 +1390,8 @@ fn read_chunked_body(conn: map, max_bytes: int) -> map {
         let line = "";
         let n = 0;
         while n < 128 {
-            let rb = ns.tp_read_exact(conn, 1, {});
+            let rb = ns.tp_read_exact(conn, 1, {
+            });
             if rb.is_err() {
                 return map("ok", false, "data", bytes([]));
             }
@@ -1338,13 +1406,15 @@ fn read_chunked_body(conn: map, max_bytes: int) -> map {
             return map("ok", false, "data", bytes([]));
         }
         if clen == 0 {
-            let _ = ns.tp_read_exact(conn, 2, {});
+            let _ = ns.tp_read_exact(conn, 2, {
+            });
             return map("ok", true, "data", bytes(out));
         }
         if total + clen > max_bytes {
             return map("ok", false, "too_large", true, "data", bytes([]));
         }
-        let cr = ns.tp_read_exact(conn, clen, {});
+        let cr = ns.tp_read_exact(conn, clen, {
+        });
         if cr.is_err() {
             return map("ok", false, "data", bytes([]));
         }
@@ -1355,58 +1425,86 @@ fn read_chunked_body(conn: map, max_bytes: int) -> map {
             j += 1;
         }
         total += clen;
-        let _ = ns.tp_read_exact(conn, 2, {});
+        let _ = ns.tp_read_exact(conn, 2, {
+        });
     }
     return map("ok", true, "data", bytes(out));
 }
 
-fn handle_api_save(conn: map, path: string, content_length: int, is_chunked: bool, share_dir: string) {
+fn handle_api_save(
+    conn: map,
+    path: string,
+    content_length: int,
+    is_chunked: bool,
+    share_dir: string
+) {
     let r = resolve_jailed(share_dir, query_value(path, "path"));
     if r["ok"] != true or string(r["rel"]) == "" or is_dir(string(r["full"])) {
-        send_json(conn, 400, json_write({"ok": false, "error": "invalid file path"}));
+        send_json(conn, 400, json_write({
+            "ok": false, "error": "invalid file path"
+        }));
         return;
     }
     if is_chunked {
         let cr = read_chunked_body(conn, MAX_UPLOAD_BYTES);
         if cr["ok"] != true {
-            send_json(conn, 400, json_write({"ok": false, "error": "incomplete chunked body"}));
+            send_json(conn, 400, json_write({
+                "ok": false, "error": "incomplete chunked body"
+            }));
             return;
         }
         let wb = write_bytes(string(r["full"]), cr["data"]);
         if wb.is_err() {
-            send_json(conn, 500, json_write({"ok": false, "error": "save failed"}));
+            send_json(conn, 500, json_write({
+                "ok": false, "error": "save failed"
+            }));
             return;
         }
-        send_json(conn, 200, json_write({"ok": true}));
+        send_json(conn, 200, json_write({
+            "ok": true
+        }));
         return;
     }
     if content_length < 0 or content_length > MAX_UPLOAD_BYTES {
-        send_json(conn, 413, json_write({"ok": false, "error": "payload too large"}));
+        send_json(conn, 413, json_write({
+            "ok": false, "error": "payload too large"
+        }));
         return;
     }
     if content_length == 0 {
         let _ = write_file(string(r["full"]), "");
-        send_json(conn, 200, json_write({"ok": true}));
+        send_json(conn, 200, json_write({
+            "ok": true
+        }));
         return;
     }
-    let res = ns.tp_read_exact(conn, content_length, {});
+    let res = ns.tp_read_exact(conn, content_length, {
+    });
     if res.is_err() {
-        send_json(conn, 400, json_write({"ok": false, "error": "incomplete body"}));
+        send_json(conn, 400, json_write({
+            "ok": false, "error": "incomplete body"
+        }));
         return;
     }
     let wb = write_bytes(string(r["full"]), res.unwrap()["data"]);
     if wb.is_err() {
-        send_json(conn, 500, json_write({"ok": false, "error": "save failed"}));
+        send_json(conn, 500, json_write({
+            "ok": false, "error": "save failed"
+        }));
         return;
     }
-    send_json(conn, 200, json_write({"ok": true}));
+    send_json(conn, 200, json_write({
+        "ok": true
+    }));
 }
 
 fn handle_api_rename(conn: map, path: string, share_dir: string) {
     let r = resolve_jailed(share_dir, query_value(path, "path"));
     let new_name = decode_uri_param(query_value(path, "name")).trim();
     if r["ok"] != true or string(r["rel"]) == "" or not is_safe_segment(new_name) {
-        send_json(conn, 400, json_write({"ok": false, "error": "invalid rename parameters"}));
+        send_json(conn, 400, json_write({
+            "ok": false, "error": "invalid rename parameters"
+        }));
         return;
     }
     let old_full = string(r["full"]);
@@ -1417,32 +1515,50 @@ fn handle_api_rename(conn: map, path: string, share_dir: string) {
     };
     let new_full = parent + "/" + new_name;
     if file_exists(new_full) or is_dir(new_full) {
-        send_json(conn, 409, json_write({"ok": false, "error": "target name already exists"}));
+        send_json(conn, 409, json_write({
+            "ok": false, "error": "target name already exists"
+        }));
         return;
     }
     let rr = rename(old_full, new_full);
     if rr.is_err() {
-        send_json(conn, 500, json_write({"ok": false, "error": "rename failed"}));
+        send_json(conn, 500, json_write({
+            "ok": false, "error": "rename failed"
+        }));
         return;
     }
-    send_json(conn, 200, json_write({"ok": true}));
+    send_json(conn, 200, json_write({
+        "ok": true
+    }));
 }
 
 fn handle_api_delete(conn: map, path: string, share_dir: string) {
     let r = resolve_jailed(share_dir, query_value(path, "path"));
     if r["ok"] != true or string(r["rel"]) == "" {
-        send_json(conn, 400, json_write({"ok": false, "error": "invalid delete target"}));
+        send_json(conn, 400, json_write({
+            "ok": false, "error": "invalid delete target"
+        }));
         return;
     }
     if not remove_tree_safe(string(r["full"])) {
-        send_json(conn, 500, json_write({"ok": false, "error": "delete failed"}));
+        send_json(conn, 500, json_write({
+            "ok": false, "error": "delete failed"
+        }));
         return;
     }
-    send_json(conn, 200, json_write({"ok": true}));
+    send_json(conn, 200, json_write({
+        "ok": true
+    }));
 }
 
 /// PUT/POST /upload/<name>?dir=<rel>&token=<t> with raw byte body (BUG-40).
-fn handle_upload(conn: map, path: string, content_length: int, is_chunked: bool, share_dir: string) {
+fn handle_upload(
+    conn: map,
+    path: string,
+    content_length: int,
+    is_chunked: bool,
+    share_dir: string
+) {
     if not is_chunked and content_length <= 0 {
         send_response(conn, 400, "<html><body><h1>400 Missing request body</h1></body></html>");
         return;
@@ -1473,12 +1589,17 @@ fn handle_upload(conn: map, path: string, content_length: int, is_chunked: bool,
     if is_chunked {
         let cr = read_chunked_body(conn, MAX_UPLOAD_BYTES);
         if cr["ok"] != true {
-            send_response(conn, 400, "<html><body><h1>400 Incomplete chunked upload</h1></body></html>");
+            send_response(
+                conn,
+                400,
+                "<html><body><h1>400 Incomplete chunked upload</h1></body></html>"
+            );
             return;
         }
         data = cr["data"];
     } else {
-        let res = ns.tp_read_exact(conn, content_length, {});
+        let res = ns.tp_read_exact(conn, content_length, {
+        });
         if res.is_err() {
             send_response(conn, 400, "<html><body><h1>400 Incomplete upload</h1></body></html>");
             return;
@@ -1501,7 +1622,7 @@ fn handle_upload(conn: map, path: string, content_length: int, is_chunked: bool,
         shown = destination.slice(dslash + 1, len(destination));
     }
     let msg = "<html><body><h1>Upload complete</h1><p>" + shown
-        + " saved to the FMSP shared folder.</p></body></html>";
+    + " saved to the FMSP shared folder.</p></body></html>";
     send_response(conn, 200, msg);
 }
 
@@ -1530,37 +1651,42 @@ fn reason_for(status: int) -> string {
 fn send_json(conn: map, status: int, body: string) {
     let raw = bytes(body);
     let head = "HTTP/1.1 " + string(status) + " " + reason_for(status) + "\r\n"
-        + "Content-Type: application/json; charset=utf-8\r\n"
-        + "X-Content-Type-Options: nosniff\r\n"
-        + "Cache-Control: no-store\r\n"
-        + "Content-Length: " + string(len(raw)) + "\r\n"
-        + "Connection: close\r\n\r\n";
-    ns.tp_write(conn, head, {});
-    ns.tp_write_bytes(conn, raw, {});
+    + "Content-Type: application/json; charset=utf-8\r\n"
+    + "X-Content-Type-Options: nosniff\r\n"
+    + "Cache-Control: no-store\r\n"
+    + "Content-Length: " + string(len(raw)) + "\r\n"
+    + "Connection: close\r\n\r\n";
+    ns.tp_write(conn, head, {
+    });
+    ns.tp_write_bytes(conn, raw, {
+    });
 }
 
 fn send_response(conn: map, status: int, body: string) {
     let raw = bytes(body);
     let head = "HTTP/1.1 " + string(status) + " " + reason_for(status) + "\r\n"
-        + "Content-Type: text/html; charset=utf-8\r\n"
-        + "X-Content-Type-Options: nosniff\r\n"
-        + "Referrer-Policy: no-referrer\r\n"
-        + "Cache-Control: no-store\r\n"
-        + "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self' data: blob:; form-action 'self'\r\n"
-        + "Content-Length: " + string(len(raw)) + "\r\n"
-        + "Connection: close\r\n\r\n";
-    ns.tp_write(conn, head, {});
+    + "Content-Type: text/html; charset=utf-8\r\n"
+    + "X-Content-Type-Options: nosniff\r\n"
+    + "Referrer-Policy: no-referrer\r\n"
+    + "Cache-Control: no-store\r\n"
+    + "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self' data: blob:; form-action 'self'\r\n"
+    + "Content-Length: " + string(len(raw)) + "\r\n"
+    + "Connection: close\r\n\r\n";
+    ns.tp_write(conn, head, {
+    });
     if len(raw) > 0 {
-        ns.tp_write_bytes(conn, raw, {});
+        ns.tp_write_bytes(conn, raw, {
+        });
     }
 }
 
 fn send_head(conn: map, status: int) {
     let head = "HTTP/1.1 " + string(status) + " " + reason_for(status) + "\r\n"
-        + "Content-Type: text/html; charset=utf-8\r\n"
-        + "Content-Length: 0\r\n"
-        + "Connection: close\r\n\r\n";
-    ns.tp_write(conn, head, {});
+    + "Content-Type: text/html; charset=utf-8\r\n"
+    + "Content-Length: 0\r\n"
+    + "Connection: close\r\n\r\n";
+    ns.tp_write(conn, head, {
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1573,7 +1699,8 @@ fn cf_is_windows() -> bool {
         if string(os_opt).lower().contains("windows") {
             return true;
         }
-    } catch (_e) {}
+    } catch (_e) {
+    }
     return file_exists("C:/Windows/System32/cmd.exe");
 }
 
@@ -1618,8 +1745,8 @@ fn find_cloudflared_existing(bin_dir: string) -> string {
     }
     if is_win {
         let cands = [
-            "C:/Program Files/cloudflared/cloudflared.exe",
-            "C:/Program Files (x86)/cloudflared/cloudflared.exe",
+        "C:/Program Files/cloudflared/cloudflared.exe",
+        "C:/Program Files (x86)/cloudflared/cloudflared.exe",
         ];
         try {
             let lad = env("LOCALAPPDATA");
@@ -1627,7 +1754,8 @@ fn find_cloudflared_existing(bin_dir: string) -> string {
                 let lbin = string(lad.unwrap()).replace("\\", "/") + "/FMSP/bin/cloudflared.exe";
                 cands.push(lbin);
             }
-        } catch (_e0) {}
+        } catch (_e0) {
+        }
         for c in cands {
             if file_exists(string(c)) {
                 return string(c);
@@ -1643,7 +1771,8 @@ fn find_cloudflared_existing(bin_dir: string) -> string {
                     }
                 }
             }
-        } catch (_e) {}
+        } catch (_e) {
+        }
     } else {
         try {
             let wr = exec_capture("which", ["cloudflared"], null);
@@ -1653,7 +1782,8 @@ fn find_cloudflared_existing(bin_dir: string) -> string {
                     return p;
                 }
             }
-        } catch (_e) {}
+        } catch (_e) {
+        }
     }
     return "";
 }
@@ -1670,19 +1800,39 @@ public fn find_or_install_cloudflared(bin_dir: string) -> map {
         let dl_url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe";
         let downloaded = false;
         try {
-            let cr = exec_capture("curl.exe", ["-fsSL", "--retry", "2", "-o", dest.replace("/", "\\"), dl_url], null);
+            let cr = exec_capture(
+                "curl.exe",
+                ["-fsSL",
+                "--retry",
+                "2",
+                "-o",
+                dest.replace("/", "\\"),
+                dl_url],
+                null
+            );
             if cr.is_ok() and int(cr.unwrap()["code"]) == 0 and file_exists(dest) {
                 downloaded = true;
             }
-        } catch (_e) {}
+        } catch (_e) {
+        }
         if not downloaded {
             try {
                 let ps_cmd = "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri '" + dl_url + "' -OutFile '" + dest.replace("/", "\\") + "'";
-                let pr = exec_capture("powershell", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_cmd], null);
+                let pr = exec_capture(
+                    "powershell",
+                    ["-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    ps_cmd],
+                    null
+                );
                 if pr.is_ok() and int(pr.unwrap()["code"]) == 0 and file_exists(dest) {
                     downloaded = true;
                 }
-            } catch (_e2) {}
+            } catch (_e2) {
+            }
         }
         if downloaded {
             try {
@@ -1690,10 +1840,14 @@ public fn find_or_install_cloudflared(bin_dir: string) -> map {
                 if sr.is_ok() and int(sr.unwrap()) > 1000000 {
                     return errors.ok_result(dest);
                 }
-            } catch (_e3) {}
+            } catch (_e3) {
+            }
         }
         return errors.err_result(
-            errors.make("E_TUNNEL_BIN", "Could not download cloudflared automatically. Install cloudflared (`winget install Cloudflare.cloudflared`) and try again.")
+            errors.make(
+                "E_TUNNEL_BIN",
+                "Could not download cloudflared automatically. Install cloudflared (`winget install Cloudflare.cloudflared`) and try again."
+            )
         );
     }
 
@@ -1707,7 +1861,8 @@ public fn find_or_install_cloudflared(bin_dir: string) -> map {
                 arch = "arm64";
             }
         }
-    } catch (_e) {}
+    } catch (_e) {
+    }
     let dest = bin_dir + "/cloudflared";
     if is_mac {
         let tgz = bin_dir + "/cloudflared.tgz";
@@ -1717,7 +1872,8 @@ public fn find_or_install_cloudflared(bin_dir: string) -> map {
             let _ = exec_capture("tar", ["-xzf", tgz, "-C", bin_dir], null);
             try {
                 file_delete(tgz);
-            } catch (_e) {}
+            } catch (_e) {
+            }
             if file_exists(dest) {
                 let _ = exec_capture("chmod", ["+x", dest], null);
                 return errors.ok_result(dest);
@@ -1732,7 +1888,10 @@ public fn find_or_install_cloudflared(bin_dir: string) -> map {
         }
     }
     return errors.err_result(
-        errors.make("E_TUNNEL_BIN", "Could not install cloudflared automatically. Please install cloudflared on PATH and retry.")
+        errors.make(
+            "E_TUNNEL_BIN",
+            "Could not install cloudflared automatically. Please install cloudflared on PATH and retry."
+        )
     );
 }
 
@@ -1756,7 +1915,8 @@ public fn stop_cloudflare_tunnel(state_dir: string, pid_override: string = "") -
         if file_exists(pid_file) {
             file_delete(pid_file);
         }
-    } catch (_e) {}
+    } catch (_e) {
+    }
     return errors.ok_result(true);
 }
 
@@ -1776,9 +1936,14 @@ public fn start_cloudflare_tunnel(port: int, share_token: string, state_dir: str
     let out_log = state_dir + "/cloudflared_out.log";
     let pid_file = state_dir + "/cloudflared.pid";
     try {
-        if file_exists(err_log) { file_delete(err_log); }
-        if file_exists(out_log) { file_delete(out_log); }
-    } catch (_e) {}
+        if file_exists(err_log) {
+            file_delete(err_log);
+        }
+        if file_exists(out_log) {
+            file_delete(out_log);
+        }
+    } catch (_e) {
+    }
 
     let local_url = "http://127.0.0.1:" + string(port);
     if cf_is_windows() {
@@ -1792,10 +1957,17 @@ public fn start_cloudflare_tunnel(port: int, share_token: string, state_dir: str
                 "CF_ERR": err_log.replace("/", "\\"),
                 "CF_OUT": out_log.replace("/", "\\"),
                 "CF_PID": pid_file.replace("/", "\\"),
-            },
+            }
+            ,
         });
         if sr.is_err() {
-            return errors.err_result(errors.make("E_TUNNEL_SPAWN", "failed to start cloudflared", string(sr.unwrap_err())));
+            return errors.err_result(
+                errors.make(
+                    "E_TUNNEL_SPAWN",
+                    "failed to start cloudflared",
+                    string(sr.unwrap_err())
+                )
+            );
         }
     } else {
         let sh_cmd = "\"$CF_BIN\" tunnel --no-autoupdate --url \"$CF_URL\" > \"$CF_OUT\" 2> \"$CF_ERR\" & echo $! > \"$CF_PID\"";
@@ -1808,10 +1980,17 @@ public fn start_cloudflare_tunnel(port: int, share_token: string, state_dir: str
                 "CF_ERR": err_log,
                 "CF_OUT": out_log,
                 "CF_PID": pid_file,
-            },
+            }
+            ,
         });
         if sr.is_err() {
-            return errors.err_result(errors.make("E_TUNNEL_SPAWN", "failed to start cloudflared", string(sr.unwrap_err())));
+            return errors.err_result(
+                errors.make(
+                    "E_TUNNEL_SPAWN",
+                    "failed to start cloudflared",
+                    string(sr.unwrap_err())
+                )
+            );
         }
     }
 
@@ -1872,4 +2051,222 @@ public fn start_cloudflare_tunnel(port: int, share_token: string, state_dir: str
         "pid": pid_val,
         "port": port,
     });
+}
+
+// ---------------------------------------------------------------------
+// Loopback-only Desktop Media Preview Server (127.0.0.1, zero base64 bloat)
+// ---------------------------------------------------------------------
+
+let pv_port = 0;
+let pv_tok = "";
+let pv_started = false;
+
+fn preview_hex_encode(s: string) -> string {
+    let hex_digits = "0123456789abcdef";
+    let b = bytes(s);
+    let out = [];
+    for v in b {
+        let hi = v / 16;
+        let lo = v - (hi * 16);
+        out.push(hex_digits.slice(hi, hi + 1));
+        out.push(hex_digits.slice(lo, lo + 1));
+    }
+    return out.join("");
+}
+
+fn preview_hex_val(ch: string) -> int {
+    if ch >= "0" and ch <= "9" {
+        return bytes(ch)[0] - 48;
+    }
+    if ch >= "a" and ch <= "f" {
+        return bytes(ch)[0] - 87;
+    }
+    if ch >= "A" and ch <= "F" {
+        return bytes(ch)[0] - 55;
+    }
+    return -1;
+}
+
+fn preview_hex_decode(h: string) -> string {
+    let n = h.len();
+    if n == 0 or (n % 2) != 0 {
+        return "";
+    }
+    let arr = [];
+    let i = 0;
+    while i < n {
+        let a = preview_hex_val(h.slice(i, i + 1));
+        let b = preview_hex_val(h.slice(i + 1, i + 2));
+        if a < 0 or b < 0 {
+            return "";
+        }
+        arr.push(a * 16 + b);
+        i += 2;
+    }
+    return string(bytes(arr));
+}
+
+fn preview_mime_for(path: string) -> string {
+    let low = path.lower();
+    if low.ends_with(".png") {
+        return "image/png";
+    }
+    if low.ends_with(".jpg") or low.ends_with(".jpeg") {
+        return "image/jpeg";
+    }
+    if low.ends_with(".gif") {
+        return "image/gif";
+    }
+    if low.ends_with(".webp") {
+        return "image/webp";
+    }
+    if low.ends_with(".bmp") {
+        return "image/bmp";
+    }
+    if low.ends_with(".svg") {
+        return "image/svg+xml";
+    }
+    if low.ends_with(".mp4") or low.ends_with(".m4v") {
+        return "video/mp4";
+    }
+    if low.ends_with(".mov") {
+        return "video/quicktime";
+    }
+    if low.ends_with(".webm") {
+        return "video/webm";
+    }
+    if low.ends_with(".mp3") {
+        return "audio/mpeg";
+    }
+    if low.ends_with(".wav") {
+        return "audio/wav";
+    }
+    if low.ends_with(".m4a") {
+        return "audio/mp4";
+    }
+    if low.ends_with(".ogg") {
+        return "audio/ogg";
+    }
+    return "application/octet-stream";
+}
+
+fn preview_handle_conn(conn, tok: string) {
+    let raw_head = read_head_raw(conn, unix_ms() + 4000);
+    if raw_head == "" {
+        ns.tp_close(conn);
+        return;
+    }
+    let lines = raw_head.split("\r\n");
+    if lines.len() == 0 {
+        ns.tp_close(conn);
+        return;
+    }
+    let parts = string(lines[0]).split(" ");
+    if parts.len() < 2 {
+        ns.tp_close(conn);
+        return;
+    }
+    let target = string(parts[1]);
+    let supplied = query_value(target, "t");
+    if supplied != tok {
+        let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = ns.tp_write(conn, resp, {
+        });
+        ns.tp_close(conn);
+        return;
+    }
+    let raw_p = preview_hex_decode(query_value(target, "p"));
+    if raw_p == "" or not file_exists(raw_p) or is_dir(raw_p) {
+        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = ns.tp_write(conn, resp, {
+        });
+        ns.tp_close(conn);
+        return;
+    }
+    let sz_r = file_size(raw_p);
+    let total = if sz_r.is_ok() {
+        int(sz_r.unwrap()) } else {
+        0
+    };
+    if total <= 0 or total > 52428800 {
+        let resp = "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = ns.tp_write(conn, resp, {
+        });
+        ns.tp_close(conn);
+        return;
+    }
+    let br = read_bytes(raw_p);
+    if br.is_err() {
+        let resp = "HTTP/1.1 500 Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = ns.tp_write(conn, resp, {
+        });
+        ns.tp_close(conn);
+        return;
+    }
+    let data = br.unwrap();
+    let mime = preview_mime_for(raw_p);
+    let hdr = "HTTP/1.1 200 OK\r\nContent-Type: " + mime + "\r\nContent-Length: " + string(len(data)) + "\r\nCache-Control: private, max-age=3600\r\nConnection: close\r\n\r\n";
+    let _ = ns.tp_write(conn, hdr, {
+    });
+    let _ = ns.tp_write_bytes(conn, data, {
+    });
+    ns.tp_close(conn);
+}
+
+public fn ensure_preview_server() -> bool {
+    if pv_started and pv_port > 0 {
+        return true;
+    }
+    let tok = "";
+    try {
+        let rb = random_bytes(12);
+        if rb.is_ok() {
+            tok = preview_hex_encode(string(rb.unwrap()));
+        }
+    } catch (_e) {
+        let _ = _e;
+    }
+    if tok == "" {
+        tok = string(unix_ms());
+    }
+    let port = 18688;
+    let listener = null;
+    while port <= 18704 {
+        let lr = ns.tp_listen("127.0.0.1", port, {
+        });
+        if lr.is_ok() {
+            listener = lr.unwrap();
+            break;
+        }
+        port += 1;
+    }
+    if listener == null {
+        return false;
+    }
+    pv_port = port;
+    pv_tok = tok;
+    pv_started = true;
+    let my_tok = tok;
+    spawn fn() {
+        while true {
+            let ar = ns.tp_accept(listener, {
+            });
+            if ar.is_err() {
+                break;
+            }
+            let c = ar.unwrap();
+            let t2 = my_tok;
+            spawn fn() {
+                preview_handle_conn(c, t2);
+            };
+        }
+    };
+    return true;
+}
+
+public fn preview_url(abs_path: string) -> string {
+    if not pv_started or pv_port <= 0 or abs_path == "" {
+        return "";
+    }
+    return "http://127.0.0.1:" + string(pv_port) + "/media?t=" + pv_tok + "&p=" + preview_hex_encode(abs_path);
 }
