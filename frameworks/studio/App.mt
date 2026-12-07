@@ -866,7 +866,9 @@ public class App {
                     return;
                 }
             }
-            if dirty_render or (state.revision() != rev_before and not self.rendered_in_dispatch) {
+            if dirty_render or (
+                state.revision() != rev_before and not self.rendered_in_dispatch
+            ) {
                 try {
                     self.render();
                 } catch (e2) {

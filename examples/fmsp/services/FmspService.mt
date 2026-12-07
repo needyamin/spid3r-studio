@@ -932,7 +932,7 @@ public class FmspService {
                 "-WindowStyle",
                 "Hidden",
                 "-Command",
-                "Start-Process -LiteralPath $env:FMSP_TARGET",
+                "Start-Process -FilePath $env:FMSP_TARGET",
                 ],
                 "opts": {
                     "hidden": true,

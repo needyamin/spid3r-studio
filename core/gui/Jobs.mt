@@ -599,36 +599,62 @@ public fn start_web_server(appdir: string, host: string, port: string) -> bool {
     };
     let before = pid_set();
     state.set("web_running", true);
+    state.set("web_ready", false);
     state.set("web_host", h);
     state.set("web_port", p);
     state.set("web_appdir", appdir);
     state.set("web_pid", "");
     append_log(
-        ">>> Starting Web/PWA server for " + appdir + " at http://" + h + ":" + p + "/index.html"
+        ">>> Building & starting Web/PWA server for " + appdir + " (port " + p + ")…"
     );
     appkit.request_render();
 
     spawn fn() {
         let tries = 0;
-        while tries < 25 and state.get_or("web_running", false) == true {
-            sleep_ms(180);
-            let now = pid_set();
-            for item in now {
-                let s = string(item);
-                if not list_has(before, s) {
-                    state.set("web_pid", s);
-                    appkit.request_render();
-                    return;
+        let found_pid = false;
+        while tries < 120 and state.get_or("web_running", false) == true {
+            sleep_ms(250);
+            if not found_pid {
+                let now = pid_set();
+                for item in now {
+                    let s = string(item);
+                    if not list_has(before, s) {
+                        state.set("web_pid", s);
+                        found_pid = true;
+                        break;
+                    }
                 }
+            }
+            let probe = tcp_connect("127.0.0.1:" + p);
+            if probe.is_ok() {
+                tcp_close(probe.unwrap());
+                state.set("web_ready", true);
+                let lan = string(state.get_or("lan_ip", "127.0.0.1"));
+                let local_u = "http://127.0.0.1:" + p + "/index.html";
+                append_log("<<< Web/PWA Preview ready:");
+                append_log("    PC:    " + local_u);
+                append_log("    Phone: http://" + lan + ":" + p + "/index.html");
+                appkit.request_render();
+                open_external_url(local_u);
+                return;
             }
             tries += 1;
         }
     };
 
     spawn fn() {
-        let m = run_studio_cli(["dev", appdir, "--target", "web", "--host", h, "--port", p]);
-        append_exec_logs(m);
+        let _m = run_studio_cli_streamed(
+            ["dev",
+            appdir,
+            "--target",
+            "web",
+            "--host",
+            h,
+            "--port",
+            p]
+        );
         state.set("web_running", false);
+        state.set("web_ready", false);
         state.set("web_pid", "");
         append_log("<<< Web server stopped");
         appkit.request_render();
@@ -642,6 +668,7 @@ public fn stop_web_server() {
         kill_pid(pid);
     }
     state.set("web_running", false);
+    state.set("web_ready", false);
     state.set("web_pid", "");
     append_log(">>> Stopped Web/PWA server");
     appkit.request_render();

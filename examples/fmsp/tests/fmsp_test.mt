@@ -460,8 +460,8 @@ fn main() -> int {
     );
     let win_spec = svc.system_open_spec("C:/Users/demo/my song & clip.mp3");
     check(
-        string(win_spec["cmd"]) == "powershell" and win_spec["opts"]["detached"] == true and win_spec["opts"]["hidden"] == true and string(win_spec["opts"]["env"]["FMSP_TARGET"]) == "C:\\Users\\demo\\my song & clip.mp3",
-        "system_open_spec builds detached non-escaping Windows launcher"
+        string(win_spec["cmd"]) == "powershell" and win_spec["opts"]["detached"] == true and win_spec["opts"]["hidden"] == true and string(win_spec["opts"]["env"]["FMSP_TARGET"]) == "C:\\Users\\demo\\my song & clip.mp3" and string(win_spec["args"][5]).contains("-FilePath"),
+        "system_open_spec builds detached non-escaping Windows launcher with -FilePath"
     );
 
     // 8. End-to-end app headless WASM boot & UI dispatch smoke

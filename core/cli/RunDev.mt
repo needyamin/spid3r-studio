@@ -16,11 +16,11 @@ public fn cmd_run(appdir: string, engine: string = "", devtools: bool = false) -
     fs.setup_import_path_for(appdir);
     let host = fs.host_page(appdir);
     println("running " + entry + "  (close the window to exit)");
-    let g_args = ["gui", entry, "--html", host];
-    if engine.trim() != "" {
-        g_args.push("--engine");
-        g_args.push(engine.trim());
+    let g_args = ["gui", entry, "--html", host, "--engine", if engine.trim() != "" {
+        engine.trim() } else {
+        "vm"
     }
+    ];
     if devtools {
         g_args.push("--devtools");
     }
@@ -171,11 +171,11 @@ public fn cmd_dev(appdir: string, engine: string = "", devtools: bool = false) -
                 }
             }
         };
-        let g_args = ["gui", entry, "--html", host];
-        if engine.trim() != "" {
-            g_args.push("--engine");
-            g_args.push(engine.trim());
+        let g_args = ["gui", entry, "--html", host, "--engine", if engine.trim() != "" {
+            engine.trim() } else {
+            "vm"
         }
+        ];
         if devtools {
             g_args.push("--devtools");
         }

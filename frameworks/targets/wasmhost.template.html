@@ -8,21 +8,26 @@
 {{APP_ICON_TAG}}
 {{APP_PWA_TAGS}}
 <style>
-html,body{margin:0;padding:0;height:100%;background:#f4f5fb;}
-#studio-busy{position:fixed;top:0;left:0;right:0;height:3px;z-index:10000;pointer-events:none;opacity:0;transition:opacity 120ms ease;background:linear-gradient(90deg,transparent,var(--primary,#4f46e5),transparent);background-size:40% 100%;background-repeat:no-repeat;animation:studio-busy-slide 1s linear infinite;}
+html,body{margin:0;padding:0;height:100%;background:#ffffff;}
+#studio-splash{position:fixed;inset:0;z-index:20000;background:radial-gradient(circle at 50% 42%,#EFF6FF 0%,#FFFFFF 68%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;opacity:1;transition:opacity 320ms ease;}
+#studio-splash.hide{opacity:0;pointer-events:none;}
+#studio-splash-icon{width:92px;height:92px;border-radius:26px;background:linear-gradient(145deg,#38BDF8 0%,#007AFF 100%);box-shadow:0 18px 42px rgba(0,122,255,0.28);display:flex;align-items:center;justify-content:center;}
+#studio-splash-title{font:700 24px/1.2 -apple-system,BlinkMacSystemFont,'SF Pro Display','Segoe UI',Roboto,sans-serif;letter-spacing:-0.4px;color:#1C1C1E;}
+#studio-busy{position:fixed;top:0;left:0;right:0;height:3px;z-index:10000;pointer-events:none;opacity:0;transition:opacity 120ms ease;background:linear-gradient(90deg,transparent,var(--primary,#007AFF),transparent);background-size:40% 100%;background-repeat:no-repeat;animation:studio-busy-slide 1s linear infinite;}
 #studio-busy.on{opacity:1;}
 @keyframes studio-busy-slide{0%{background-position:-40% 0;}100%{background-position:140% 0;}}
 #studio-offline{position:fixed;top:0;left:0;right:0;padding:6px 12px;font:600 12px/1.4 -apple-system,Segoe UI,Roboto,sans-serif;text-align:center;background:#b45309;color:#ffffff;z-index:10001;display:none;}
-#studio-fallback{position:fixed;bottom:0;left:0;right:0;padding:4px 10px;font:500 11px/1.3 -apple-system,Segoe UI,Roboto,sans-serif;text-align:center;background:#1e293b;color:#fde68a;z-index:9998;display:none;}
-#studio-boot{position:fixed;inset:auto 0 0 0;padding:10px 14px;font:12px/1.5 ui-monospace,monospace;background:#0b0f17;color:#7dd3fc;white-space:pre-wrap;z-index:9999;display:none;}
+#studio-fallback{display:none !important;}
+#studio-boot{position:fixed;inset:auto 0 0 0;padding:10px 14px;font:12px/1.5 ui-monospace,monospace;background:#0b0f17;color:#7dd3fc;white-space:pre-wrap;z-index:20001;display:none;}
 </style>
 </head>
 <body>
+<div id="studio-splash" aria-hidden="true"><div id="studio-splash-icon"><svg width="48" height="48" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h4.1c.7 0 1.35.33 1.77.88l.96 1.24c.28.36.71.58 1.17.58H18.5A2.5 2.5 0 0 1 21 9.2v8.3a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-11Z" fill="#FFFFFF"/></svg></div><div id="studio-splash-title">{{APP_TITLE}}</div></div>
 <div id="spid3r-root"></div>
 <div id="studio-busy" aria-hidden="true"></div>
 <div id="studio-offline" role="status" aria-live="polite">Offline — running from local cache</div>
-<div id="studio-fallback" role="status" aria-live="polite">Worker unavailable — running persistent VM on main thread</div>
-<div id="studio-boot">booting studio runtime…</div>
+<div id="studio-fallback" role="status" aria-live="polite"></div>
+<div id="studio-boot"></div>
 <script src="spid3r.js"{{SPID3R_JS_SRI}}></script>
 <script nonce="{{APP_CSP_NONCE}}">
 // ===== AppStudio wasm host (worker-backed stateless REPL protocol) =====
@@ -46,13 +51,35 @@ html,body{margin:0;padding:0;height:100%;background:#f4f5fb;}
     return (ttPolicy && typeof ttPolicy.createScriptURL === 'function') ? ttPolicy.createScriptURL(s) : String(s || '');
   }
 
+  var splashEl = document.getElementById('studio-splash');
+  var splashStart = Date.now();
+  var splashDone = false;
   var bootBox = document.getElementById('studio-boot');
   var busyBar = document.getElementById('studio-busy');
   var offlineBar = document.getElementById('studio-offline');
   var fallbackBar = document.getElementById('studio-fallback');
   var busyTimer = null;
-  function bootLog(s) { bootBox.style.display = 'block'; bootBox.textContent = s; }
-  function bootHide() { bootBox.style.display = 'none'; }
+  function dismissSplashNow() {
+    if (splashDone || !splashEl) { return; }
+    splashDone = true;
+    splashEl.classList.add('hide');
+    setTimeout(function() {
+      if (splashEl && splashEl.parentNode) { splashEl.parentNode.removeChild(splashEl); }
+    }, 340);
+  }
+  function bootLog(s) {
+    if (String(s || '').indexOf('fatal:') === 0) {
+      dismissSplashNow();
+      bootBox.style.display = 'block';
+      bootBox.textContent = s;
+    }
+  }
+  function bootHide() {
+    bootBox.style.display = 'none';
+    if (splashDone || !splashEl) { return; }
+    var remain = Math.max(0, 2000 - (Date.now() - splashStart));
+    setTimeout(dismissSplashNow, remain);
+  }
   function showBusyDelayed() {
     clearTimeout(busyTimer);
     busyTimer = setTimeout(function() {

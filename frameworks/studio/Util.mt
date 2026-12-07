@@ -105,7 +105,13 @@ public fn safe_url(raw: string) -> string {
     if t == "" {
         return "";
     }
-    let low_raw = t.lower();
+    // Only inspect the scheme/prefix window (first 64 chars) — scanning a full
+    // 500 KB base64 data:image URI char-by-char via s[i] is O(N^2) in UTF-8.
+    let prefix = if t.len() > 64 {
+        t.slice(0, 64) } else {
+        t
+    };
+    let low_raw = prefix.lower();
     let low_chars = [];
     let ci = 0;
     let cn = low_raw.len();

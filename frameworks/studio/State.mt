@@ -70,6 +70,29 @@ public fn get_map(k: string) -> map {
     };
 }
 
+/// Fast read-only list access for views (skips deep_copy; callers must not mutate).
+public fn peek_list(k: string) -> list {
+    if store.has(k) {
+        let v = store[k];
+        if type_of(v) == "list" {
+            return v;
+        }
+    }
+    return [];
+}
+
+/// Fast read-only map access for views (skips deep_copy; callers must not mutate).
+public fn peek_map(k: string) -> map {
+    if store.has(k) {
+        let v = store[k];
+        if type_of(v) == "map" {
+            return v;
+        }
+    }
+    return {
+    };
+}
+
 /// Remove a key.
 public fn drop(k: string) {
     if store.has(k) {

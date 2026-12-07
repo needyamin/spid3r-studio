@@ -204,10 +204,13 @@ public fn Projects() -> map {
         })
     };
 
+    let web_ready = state.get_or("web_ready", false) == true;
     let tile_web = ui.column([ui.row([ui.row([ico.web()], {
         "cls": "cc-icon-box cyan"
-    }), ui.column([ui.row([ui.text("Web / Phone Preview", "subtitle"), if web_on {
+    }), ui.column([ui.row([ui.text("Web / Phone Preview", "subtitle"), if web_on and web_ready {
         ui.badge("Live :" + port, "success")
+    } elif web_on {
+        ui.badge("Starting…", "warning")
     } else {
         ui.badge("Off", "primary")
     },], {
@@ -216,7 +219,18 @@ public fn Projects() -> map {
         "flex": 1, "gap": 2
     }),], {
         "gap": 10
-    }), ui.row([ui.button("Open", (_ev) => br.open_url(local_url), "outline", {
+    }), ui.row([ui.button("Open", (_ev) => {
+        if web_on and web_ready {
+            jobs.open_external_url(local_url);
+        } elif web_on {
+            state.set(
+                "toast_msg",
+                "Building web bundle — browser will open automatically in a few seconds…"
+            );
+        } else {
+            jobs.start_web_server(active, host, port);
+        }
+    }, "outline", {
         "flex": 1
     }), if web_on {
         ui.button("Stop", (_ev) => jobs.stop_web_server(), "danger", {

@@ -425,13 +425,22 @@ fn refresh_local() {
         let skey = string(state.get_or("local_sort_key", "name"));
         let sasc = state.get_or("local_sort_asc", true) == true;
         let sorted = entry_model.sort_entries_by(res["value"], skey, sasc);
-        // Attach cached base64 thumbnails for small images (<= 512 KB, zero broken icons).
+        // Attach lightweight cached base64 thumbnails (<= 48 KB, max 10 per folder)
+        // so desktop HTML frames stay tiny (< 30 KB) and zero-lag on every click.
         let enriched = [];
+        let thumb_budget = 10;
         for item in sorted {
-            if item["is_dir"] != true and entry_model.media_category(string(item["name"]), false) == "image" {
-                let th = active_svc.read_thumb_data_url(string(item["path"]));
-                if th != "" {
-                    item["thumb_src"] = th;
+            if thumb_budget > 0 and item["is_dir"] != true and entry_model.media_category(string(item["name"]), false) == "image" {
+                let sz = if item.has("size") {
+                    int(item["size"]) } else {
+                    0
+                };
+                if sz > 0 and sz <= 49152 {
+                    let th = active_svc.read_thumb_data_url(string(item["path"]));
+                    if th != "" {
+                        item["thumb_src"] = th;
+                        thumb_budget -= 1;
+                    }
                 }
             }
             enriched.push(item);
@@ -747,9 +756,73 @@ public fn on_local_filter(ev) {
 
 public fn on_quick_open(_ev) {
     state.drop("toast_msg");
+    state.drop("top_menu_open");
     state.set("quick_open", true);
     state.set("quick_kind", "folder");
     state.set("quick_name", "");
+}
+
+public fn on_quick_open_kind(ev) {
+    state.drop("toast_msg");
+    state.drop("top_menu_open");
+    let k = arg_of(ev);
+    state.set("quick_open", true);
+    state.set("quick_kind", if k == "file" {
+        "file" } else {
+        "folder"
+    });
+    state.set("quick_name", "");
+}
+
+public fn on_top_menu_toggle(_ev) {
+    let cur = state.get_or("top_menu_open", false) == true;
+    if cur {
+        state.drop("top_menu_open");
+    } else {
+        state.drop("toast_msg");
+        state.set("top_menu_open", true);
+    }
+}
+
+public fn on_top_menu_close(_ev) {
+    state.drop("top_menu_open");
+}
+
+public fn on_search_toggle(_ev) {
+    state.drop("top_menu_open");
+    let cur = state.get_or("search_open", false) == true;
+    if cur {
+        state.drop("search_open");
+        state.set("local_search", "");
+    } else {
+        state.set("search_open", true);
+    }
+}
+
+public fn on_local_view_toggle(_ev) {
+    state.drop("top_menu_open");
+    let cur = string(state.get_or("local_view_mode", "grid"));
+    if cur == "grid" {
+        state.set("local_view_mode", "details");
+    } else {
+        state.set("local_view_mode", "grid");
+    }
+}
+
+public fn on_local_sort_cycle(_ev) {
+    let cur = string(state.get_or("local_sort_key", "name"));
+    let next = if cur == "name" {
+        "type"
+    } elif cur == "type" {
+        "size"
+    } elif cur == "size" {
+        "mtime"
+    } else {
+        "name"
+    };
+    on_local_sort({
+        "arg": next
+    });
 }
 
 public fn on_quick_close(_ev) {
@@ -1658,6 +1731,7 @@ public fn on_clip_pick_folder(_ev) {
 }
 
 public fn on_sel_mode_toggle(_ev) {
+    state.drop("top_menu_open");
     let cur = state.get_or("select_mode", false) == true;
     if cur {
         state.drop("select_mode");
