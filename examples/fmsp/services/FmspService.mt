@@ -1071,22 +1071,22 @@ public class FmspService {
         });
     }
 
-    /// Scan all desktop OS user libraries (Desktop, Documents, Downloads, Pictures,
-    /// Videos, Music, App Files) for a category: folders | images | videos | audio | docs.
-    public fn list_os_by_category(
+    /// Single-pass OS + all-drives scanner populating all 5 categories
+    /// (folders, images, videos, audio, docs) plus exact counts in one walk.
+    public fn scan_os_categories(
         self,
-        category: string,
-        max_items: int = 300,
+        max_per_cat: int = 500,
         force: bool = false
-    ) -> list {
+    ) -> map {
         if not self.has_native_fs() {
-            return [];
+            return {
+                "folders": 0, "images": 0, "videos": 0, "audio": 0, "docs": 0, "total": 0
+            };
         }
-        let ckey = "os_cat:" + category;
         if not force {
-            let cached = self.cache.get(ckey);
-            if cached != null and type_of(cached) == "list" {
-                return cached;
+            let cached_c = self.cache.get("os_cat_counts");
+            if cached_c != null and type_of(cached_c) == "map" {
+                return cached_c;
             }
         }
         let skip_dirs = {
@@ -1126,17 +1126,6 @@ public class FmspService {
             "sys": true,
             "private": true,
         };
-        let want_cat = if category == "images" {
-            "image"
-        } elif category == "videos" {
-            "video"
-        } elif category == "audio" {
-            "audio"
-        } elif category == "docs" {
-            "doc"
-        } else {
-            "folders"
-        };
         let queue = [];
         let seen_dirs = {
         };
@@ -1162,11 +1151,21 @@ public class FmspService {
                 });
             }
         }
-        let out = [];
+        let folders_list = [];
+        let images_list = [];
+        let videos_list = [];
+        let audio_list = [];
+        let docs_list = [];
+        let folders_n = 0;
+        let images_n = 0;
+        let videos_n = 0;
+        let audio_n = 0;
+        let docs_n = 0;
+        let total_n = 0;
         let qi = 0;
         let max_dirs = 600;
         let dirs_visited = 0;
-        while qi < queue.len() and out.len() < max_items and dirs_visited < max_dirs {
+        while qi < queue.len() and dirs_visited < max_dirs {
             let cur = queue[qi];
             qi += 1;
             let dir = string(cur["dir"]);
@@ -1177,9 +1176,6 @@ public class FmspService {
                 continue;
             }
             for raw in lr.unwrap() {
-                if out.len() >= max_items {
-                    break;
-                }
                 let name = string(raw);
                 if name == "" or name.starts_with(".") {
                     continue;
@@ -1195,14 +1191,16 @@ public class FmspService {
                     if skip_dirs.has(lname) {
                         continue;
                     }
-                    if want_cat == "folders" {
-                        seen_items[lk] = true;
+                    seen_items[lk] = true;
+                    folders_n += 1;
+                    total_n += 1;
+                    if folders_list.len() < max_per_cat {
                         let mt = 0;
                         let mr = file_mtime(full);
                         if mr.is_ok() {
                             mt = int(mr.unwrap());
                         }
-                        out.push(entry_model.make_entry(name, true, 0, full, mt));
+                        folders_list.push(entry_model.make_entry(name, true, 0, full, mt));
                     }
                     if depth < 3 and not seen_dirs.has(lk) {
                         seen_dirs[lk] = true;
@@ -1210,27 +1208,118 @@ public class FmspService {
                             "dir": full, "depth": depth + 1
                         });
                     }
-                } elif want_cat != "folders" {
+                } else {
+                    seen_items[lk] = true;
+                    total_n += 1;
                     let mc = entry_model.media_category(name, false);
-                    if mc == want_cat {
-                        seen_items[lk] = true;
-                        let sz = 0;
-                        let sr = file_size(full);
-                        if sr.is_ok() {
-                            sz = int(sr.unwrap());
+                    if mc == "image" {
+                        images_n += 1;
+                        if images_list.len() < max_per_cat {
+                            let sz = 0;
+                            let sr = file_size(full);
+                            if sr.is_ok() {
+                                sz = int(sr.unwrap());
+                            }
+                            let mt = 0;
+                            let mr = file_mtime(full);
+                            if mr.is_ok() {
+                                mt = int(mr.unwrap());
+                            }
+                            images_list.push(entry_model.make_entry(name, false, sz, full, mt));
                         }
-                        let mt = 0;
-                        let mr = file_mtime(full);
-                        if mr.is_ok() {
-                            mt = int(mr.unwrap());
+                    } elif mc == "video" {
+                        videos_n += 1;
+                        if videos_list.len() < max_per_cat {
+                            let sz = 0;
+                            let sr = file_size(full);
+                            if sr.is_ok() {
+                                sz = int(sr.unwrap());
+                            }
+                            let mt = 0;
+                            let mr = file_mtime(full);
+                            if mr.is_ok() {
+                                mt = int(mr.unwrap());
+                            }
+                            videos_list.push(entry_model.make_entry(name, false, sz, full, mt));
                         }
-                        out.push(entry_model.make_entry(name, false, sz, full, mt));
+                    } elif mc == "audio" {
+                        audio_n += 1;
+                        if audio_list.len() < max_per_cat {
+                            let sz = 0;
+                            let sr = file_size(full);
+                            if sr.is_ok() {
+                                sz = int(sr.unwrap());
+                            }
+                            let mt = 0;
+                            let mr = file_mtime(full);
+                            if mr.is_ok() {
+                                mt = int(mr.unwrap());
+                            }
+                            audio_list.push(entry_model.make_entry(name, false, sz, full, mt));
+                        }
+                    } elif mc == "doc" {
+                        docs_n += 1;
+                        if docs_list.len() < max_per_cat {
+                            let sz = 0;
+                            let sr = file_size(full);
+                            if sr.is_ok() {
+                                sz = int(sr.unwrap());
+                            }
+                            let mt = 0;
+                            let mr = file_mtime(full);
+                            if mr.is_ok() {
+                                mt = int(mr.unwrap());
+                            }
+                            docs_list.push(entry_model.make_entry(name, false, sz, full, mt));
+                        }
                     }
                 }
             }
         }
-        self.cache.set(ckey, out);
-        return out;
+        let counts = {
+            "folders": folders_n,
+            "images": images_n,
+            "videos": videos_n,
+            "audio": audio_n,
+            "docs": docs_n,
+            "total": total_n,
+        };
+        self.cache.set("os_cat:folders", folders_list);
+        self.cache.set("os_cat:images", images_list);
+        self.cache.set("os_cat:videos", videos_list);
+        self.cache.set("os_cat:audio", audio_list);
+        self.cache.set("os_cat:docs", docs_list);
+        self.cache.set("os_cat_counts", counts);
+        return counts;
+    }
+
+    public fn os_category_counts(self) -> map {
+        let c = self.cache.get("os_cat_counts");
+        if c != null and type_of(c) == "map" {
+            return c;
+        }
+        return {
+        };
+    }
+
+    /// Scan all desktop OS user libraries & mounted drives for a category:
+    /// folders | images | videos | audio | docs.
+    public fn list_os_by_category(
+        self,
+        category: string,
+        max_items: int = 500,
+        force: bool = false
+    ) -> list {
+        if not self.has_native_fs() {
+            return [];
+        }
+        let _ = self.scan_os_categories(max_items, force);
+        let ckey = "os_cat:" + category;
+        let cached = self.cache.get(ckey);
+        if cached != null and type_of(cached) == "list" {
+            return cached;
+        }
+        return [];
     }
 
     /// Detailed metadata for the Properties dialog / Document Inspector.

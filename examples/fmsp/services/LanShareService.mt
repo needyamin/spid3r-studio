@@ -311,6 +311,12 @@ public fn guess_mime(name: string) -> string {
     if lo.ends_with(".avif") {
         return "image/avif";
     }
+    if lo.ends_with(".heic") or lo.ends_with(".heif") {
+        return "image/heic";
+    }
+    if lo.ends_with(".tif") or lo.ends_with(".tiff") {
+        return "image/tiff";
+    }
     if lo.ends_with(".mp4") or lo.ends_with(".m4v") {
         return "video/mp4";
     }
@@ -328,6 +334,12 @@ public fn guess_mime(name: string) -> string {
     }
     if lo.ends_with(".avi") {
         return "video/x-msvideo";
+    }
+    if lo.ends_with(".wmv") {
+        return "video/x-ms-wmv";
+    }
+    if lo.ends_with(".flv") {
+        return "video/x-flv";
     }
     if lo.ends_with(".3gp") {
         return "video/3gpp";
@@ -942,6 +954,9 @@ fn route_media_request(conn: map, token: string) {
         }
     }
     let supplied = query_value(path, "token");
+    if supplied == "" {
+        supplied = query_value(path, "t");
+    }
     if token == "" or not ns.secure_equals(supplied, token) {
         send_response(conn, 401, "Unauthorized");
         return;
@@ -950,7 +965,11 @@ fn route_media_request(conn: map, token: string) {
         send_response(conn, 404, "Not Found");
         return;
     }
-    let full = decode_hex_utf8(query_value(path, "hex"));
+    let raw_hex = query_value(path, "hex");
+    if raw_hex == "" {
+        raw_hex = query_value(path, "p");
+    }
+    let full = decode_hex_utf8(raw_hex);
     if full == "" or not is_file(full) {
         send_response(conn, 404, "File Not Found");
         return;
@@ -1176,6 +1195,10 @@ fn stream_file_response(
         "HTTP/1.1 206 Partial Content\r\n" } else {
         "HTTP/1.1 200 OK\r\n"
     };
+    let cache_hdr = if inline_v {
+        "Cache-Control: private, max-age=3600\r\n" } else {
+        "Cache-Control: no-store\r\n"
+    };
     let head = status_line
     + "Content-Type: " + mime + "\r\n"
     + "Content-Disposition: " + disp + "\r\n"
@@ -1186,7 +1209,7 @@ fn stream_file_response(
     + "Access-Control-Allow-Private-Network: true\r\n"
     + "Cross-Origin-Resource-Policy: cross-origin\r\n"
     + "X-Content-Type-Options: nosniff\r\n"
-    + "Cache-Control: no-store\r\n";
+    + cache_hdr;
     if use_partial {
         head = head + "Content-Range: bytes " + string(start) + "-" + string(end) + "/" + string(total) + "\r\n";
     }
@@ -2054,7 +2077,7 @@ public fn start_cloudflare_tunnel(port: int, share_token: string, state_dir: str
 }
 
 // ---------------------------------------------------------------------
-// Loopback-only Desktop Media Preview Server (127.0.0.1, zero base64 bloat)
+// Loopback-only Desktop Media Preview Server (127.0.0.1, Range/206 + CORS)
 // ---------------------------------------------------------------------
 
 let pv_port = 0;
@@ -2074,198 +2097,39 @@ fn preview_hex_encode(s: string) -> string {
     return out.join("");
 }
 
-fn preview_hex_val(ch: string) -> int {
-    if ch >= "0" and ch <= "9" {
-        return bytes(ch)[0] - 48;
-    }
-    if ch >= "a" and ch <= "f" {
-        return bytes(ch)[0] - 87;
-    }
-    if ch >= "A" and ch <= "F" {
-        return bytes(ch)[0] - 55;
-    }
-    return -1;
-}
-
-fn preview_hex_decode(h: string) -> string {
-    let n = h.len();
-    if n == 0 or (n % 2) != 0 {
-        return "";
-    }
-    let arr = [];
-    let i = 0;
-    while i < n {
-        let a = preview_hex_val(h.slice(i, i + 1));
-        let b = preview_hex_val(h.slice(i + 1, i + 2));
-        if a < 0 or b < 0 {
-            return "";
-        }
-        arr.push(a * 16 + b);
-        i += 2;
-    }
-    return string(bytes(arr));
-}
-
-fn preview_mime_for(path: string) -> string {
-    let low = path.lower();
-    if low.ends_with(".png") {
-        return "image/png";
-    }
-    if low.ends_with(".jpg") or low.ends_with(".jpeg") {
-        return "image/jpeg";
-    }
-    if low.ends_with(".gif") {
-        return "image/gif";
-    }
-    if low.ends_with(".webp") {
-        return "image/webp";
-    }
-    if low.ends_with(".bmp") {
-        return "image/bmp";
-    }
-    if low.ends_with(".svg") {
-        return "image/svg+xml";
-    }
-    if low.ends_with(".mp4") or low.ends_with(".m4v") {
-        return "video/mp4";
-    }
-    if low.ends_with(".mov") {
-        return "video/quicktime";
-    }
-    if low.ends_with(".webm") {
-        return "video/webm";
-    }
-    if low.ends_with(".mp3") {
-        return "audio/mpeg";
-    }
-    if low.ends_with(".wav") {
-        return "audio/wav";
-    }
-    if low.ends_with(".m4a") {
-        return "audio/mp4";
-    }
-    if low.ends_with(".ogg") {
-        return "audio/ogg";
-    }
-    return "application/octet-stream";
-}
-
-fn preview_handle_conn(conn, tok: string) {
-    let raw_head = read_head_raw(conn, unix_ms() + 4000);
-    if raw_head == "" {
-        ns.tp_close(conn);
-        return;
-    }
-    let lines = raw_head.split("\r\n");
-    if lines.len() == 0 {
-        ns.tp_close(conn);
-        return;
-    }
-    let parts = string(lines[0]).split(" ");
-    if parts.len() < 2 {
-        ns.tp_close(conn);
-        return;
-    }
-    let target = string(parts[1]);
-    let supplied = query_value(target, "t");
-    if supplied != tok {
-        let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let _ = ns.tp_write(conn, resp, {
-        });
-        ns.tp_close(conn);
-        return;
-    }
-    let raw_p = preview_hex_decode(query_value(target, "p"));
-    if raw_p == "" or not file_exists(raw_p) or is_dir(raw_p) {
-        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let _ = ns.tp_write(conn, resp, {
-        });
-        ns.tp_close(conn);
-        return;
-    }
-    let sz_r = file_size(raw_p);
-    let total = if sz_r.is_ok() {
-        int(sz_r.unwrap()) } else {
-        0
-    };
-    if total <= 0 or total > 52428800 {
-        let resp = "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let _ = ns.tp_write(conn, resp, {
-        });
-        ns.tp_close(conn);
-        return;
-    }
-    let br = read_bytes(raw_p);
-    if br.is_err() {
-        let resp = "HTTP/1.1 500 Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let _ = ns.tp_write(conn, resp, {
-        });
-        ns.tp_close(conn);
-        return;
-    }
-    let data = br.unwrap();
-    let mime = preview_mime_for(raw_p);
-    let hdr = "HTTP/1.1 200 OK\r\nContent-Type: " + mime + "\r\nContent-Length: " + string(len(data)) + "\r\nCache-Control: private, max-age=3600\r\nConnection: close\r\n\r\n";
-    let _ = ns.tp_write(conn, hdr, {
-    });
-    let _ = ns.tp_write_bytes(conn, data, {
-    });
-    ns.tp_close(conn);
-}
-
+/// Start (or reuse) the unified loopback media server supporting Range/206,
+/// CORS/CORP headers, and arbitrary file sizes for desktop thumbnails & players.
 public fn ensure_preview_server() -> bool {
-    if pv_started and pv_port > 0 {
+    if pv_started and pv_port > 0 and pv_tok != "" {
         return true;
     }
-    let tok = "";
-    try {
-        let rb = random_bytes(12);
-        if rb.is_ok() {
-            tok = preview_hex_encode(string(rb.unwrap()));
-        }
-    } catch (_e) {
-        let _ = _e;
-    }
-    if tok == "" {
-        tok = string(unix_ms());
-    }
-    let port = 18688;
-    let listener = null;
-    while port <= 18704 {
-        let lr = ns.tp_listen("127.0.0.1", port, {
-        });
-        if lr.is_ok() {
-            listener = lr.unwrap();
-            break;
-        }
-        port += 1;
-    }
-    if listener == null {
+    let mres = start_local_media("");
+    if not errors.is_ok_result(mres) {
         return false;
     }
-    pv_port = port;
-    pv_tok = tok;
-    pv_started = true;
-    let my_tok = tok;
-    spawn fn() {
-        while true {
-            let ar = ns.tp_accept(listener, {
-            });
-            if ar.is_err() {
-                break;
-            }
-            let c = ar.unwrap();
-            let t2 = my_tok;
-            spawn fn() {
-                preview_handle_conn(c, t2);
-            };
-        }
+    let info = mres["value"];
+    pv_port = int(info["port"]);
+    pv_tok = string(info["token"]);
+    pv_started = pv_port > 0 and pv_tok != "";
+    return pv_started;
+}
+
+public fn preview_server_info() -> map {
+    if not ensure_preview_server() {
+        return {
+            "ok": false, "base": "", "port": 0, "token": ""
+        };
+    }
+    return {
+        "ok": true,
+        "base": "http://127.0.0.1:" + string(pv_port),
+        "port": pv_port,
+        "token": pv_tok
     };
-    return true;
 }
 
 public fn preview_url(abs_path: string) -> string {
-    if not pv_started or pv_port <= 0 or abs_path == "" {
+    if not pv_started or pv_port <= 0 or pv_tok == "" or abs_path == "" {
         return "";
     }
     return "http://127.0.0.1:" + string(pv_port) + "/media?t=" + pv_tok + "&p=" + preview_hex_encode(abs_path);

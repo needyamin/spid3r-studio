@@ -372,6 +372,42 @@ fn main() -> int {
         pv_url.starts_with("http://127.0.0.1:") and pv_url.contains("/media?t="),
         "preview_url returns tokenized loopback URL"
     );
+    let pv_info = ls.preview_server_info();
+    check(
+        pv_info["ok"] == true and int(pv_info["port"]) > 0 and string(pv_info["token"]) != "",
+        "preview_server_info exposes unified loopback server info"
+    );
+    // Live HTTP GET + HTTP 206 Range verification against the preview server
+    let pv_get = ns.request("GET", pv_url, null, null, map("timeout_ms", 4000));
+    let pv_get_ok = false;
+    if pv_get.is_ok() {
+        let pr = pv_get.unwrap();
+        let pb = string(pr["body"]);
+        pv_get_ok = int(pr["status"]) == 200 and pb.contains("<svg");
+    }
+    check(pv_get_ok, "preview_url serves real 200 OK file bytes");
+    let pv_rng = ns.request(
+        "GET",
+        pv_url,
+        map("Range", "bytes=0-63"),
+        null,
+        map("timeout_ms", 4000)
+    );
+    let pv_rng_ok = false;
+    if pv_rng.is_ok() {
+        let rr = pv_rng.unwrap();
+        pv_rng_ok = int(rr["status"]) == 206 and len(string(rr["body"])) == 64;
+    }
+    check(
+        pv_rng_ok,
+        "preview_url supports HTTP 206 Partial Content Range requests for video thumbnails"
+    );
+    let pv_bad_url = string(pv_info["base"]) + "/media?t=wrong&p=616263";
+    let pv_bad = ns.request("GET", pv_bad_url, null, null, map("timeout_ms", 4000));
+    check(
+        pv_bad.is_ok() and int(pv_bad.unwrap()["status"]) == 401,
+        "preview server rejects invalid token with 401"
+    );
 
     println("lanshare passed: " + string(pass_n) + "  failed: " + string(fail_n));
     return if fail_n > 0 {

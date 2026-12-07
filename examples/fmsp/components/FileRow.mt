@@ -156,6 +156,111 @@ public fn FileRow(e: map, actions: list, open_event: string) -> map {
     return ui.node("listtile", props, []);
 }
 
+fn preview_visual(
+    e: map,
+    kind: map,
+    is_dir_v: bool,
+    thumb_url: string,
+    is_grid: bool
+) -> map {
+    let name = string(e["name"]);
+    let glyph = string(kind["glyph"]);
+    let type_lbl = if is_dir_v {
+        "File folder" } else {
+        string(kind["type"])
+    };
+    let vthumb = if e.has("video_thumb_src") {
+        string(e["video_thumb_src"]) } else {
+        ""
+    };
+    let pkind = if e.has("preview_kind") {
+        string(e["preview_kind"]) } else {
+        ""
+    };
+    let badge = if e.has("ext_badge") {
+        string(e["ext_badge"]) } else {
+        ""
+    };
+    let snippet = if e.has("text_snippet") {
+        string(e["text_snippet"]) } else {
+        ""
+    };
+
+    if thumb_url != "" {
+        return ui.image(thumb_url, {
+            "cls": if is_grid {
+                "fmsp-tile-thumb" } else {
+                "fmsp-row-thumb"
+            }
+            ,
+            "alt": name
+        });
+    }
+    if vthumb != "" {
+        let wrap_cls = if is_grid {
+            "fmsp-vid-wrap fmsp-vid-wrap-tile" } else {
+            "fmsp-vid-wrap fmsp-vid-wrap-row"
+        };
+        let vid_cls = if is_grid {
+            "fmsp-tile-thumb" } else {
+            "fmsp-row-thumb"
+        };
+        return ui.html(
+            "<div class=\"" + wrap_cls + "\"><video class=\"" + vid_cls + "\" muted playsinline preload=\"metadata\" src=\"" + vthumb + "#t=2.5\"></video><span class=\"fmsp-vid-play\">&#9654;</span></div>"
+        );
+    }
+    if not is_dir_v and is_grid and snippet != "" {
+        let pill_cls = if pkind == "code" {
+            "fmsp-thumb-pill fmsp-pill-code" } else {
+            "fmsp-thumb-pill fmsp-pill-text"
+        };
+        let kids = [
+        ui.node("text", {
+            "text": snippet, "cls": "fmsp-doc-lines"
+        }, []),
+        ];
+        if badge != "" {
+            kids.push(ui.node("span", {
+                "cls": pill_cls
+            }, [ui.text(badge, "caption")]));
+        }
+        return ui.column(kids, {
+            "cls": "fmsp-doc-thumb",
+            "role": "img",
+            "aria_label": type_lbl,
+            "gap": 0
+        });
+    }
+    if not is_dir_v and pkind != "" and pkind != "image" and pkind != "video" {
+        let card_tone = "fmsp-thumb-" + pkind;
+        let sz_cls = if is_grid {
+            "fmsp-thumb-card fmsp-thumb-card-lg " + card_tone
+        } else {
+            "fmsp-thumb-card fmsp-thumb-card-sm " + card_tone
+        };
+        let card_kids = [ui.text(glyph, "body")];
+        if badge != "" {
+            card_kids.push(ui.node("span", {
+                "cls": "fmsp-thumb-ext"
+            }, [ui.text(badge, "caption")]));
+        }
+        return ui.node("span", {
+            "cls": sz_cls,
+            "role": "img",
+            "aria_label": type_lbl
+        }, card_kids);
+    }
+    return ui.node("span", {
+        "cls": tone_class(kind, is_dir_v) + if is_grid {
+            " fmsp-icon-lg" } else {
+            " fmsp-icon-sm"
+        }
+        ,
+        "role": "img",
+        "aria_label": type_lbl
+    }, [ui.text(glyph, "body")]);
+}
+
 /// Windows Explorer-style Details row: Icon/Thumb + Name | Type | Size | Modified | Actions.
 public fn WinDetailsRow(
     e: map,
@@ -175,7 +280,6 @@ public fn WinDetailsRow(
         e["kind"] } else {
         entry_model.kind_of(name, is_dir_v)
     };
-    let glyph = string(kind["glyph"]);
     let type_lbl = if is_dir_v {
         "File folder" } else {
         string(kind["type"])
@@ -194,25 +298,7 @@ public fn WinDetailsRow(
     } else {
         "—"
     };
-    let vthumb = if e.has("video_thumb_src") {
-        string(e["video_thumb_src"]) } else {
-        ""
-    };
-    let icon_tile = if thumb_url != "" {
-        ui.image(thumb_url, {
-            "cls": "fmsp-row-thumb", "alt": name
-        })
-    } elif vthumb != "" {
-        ui.html(
-            "<video class=\"fmsp-row-thumb\" muted playsinline preload=\"metadata\" src=\"" + vthumb + "#t=0.5\"></video>"
-        )
-    } else {
-        ui.node("span", {
-            "cls": tone_class(kind, is_dir_v) + " fmsp-icon-sm",
-            "role": "img",
-            "aria_label": type_lbl
-        }, [ui.text(glyph, "body")])
-    };
+    let icon_tile = preview_visual(e, kind, is_dir_v, thumb_url, false);
 
     let btns = [];
     for a in actions {
@@ -309,7 +395,6 @@ public fn WinGridTile(
         e["kind"] } else {
         entry_model.kind_of(name, is_dir_v)
     };
-    let glyph = string(kind["glyph"]);
     let sub = if is_dir_v {
         "Folder"
     } else if e.has("size_label") and string(e["size_label"]) != "" {
@@ -323,25 +408,7 @@ public fn WinGridTile(
             btns.push(action_button(a, name));
         }
     }
-    let vthumb = if e.has("video_thumb_src") {
-        string(e["video_thumb_src"]) } else {
-        ""
-    };
-    let visual = if thumb_url != "" {
-        ui.image(thumb_url, {
-            "cls": "fmsp-tile-thumb", "alt": name
-        })
-    } elif vthumb != "" {
-        ui.html(
-            "<video class=\"fmsp-tile-thumb\" muted playsinline preload=\"metadata\" src=\"" + vthumb + "#t=0.5\"></video>"
-        )
-    } else {
-        ui.node("span", {
-            "cls": tone_class(kind, is_dir_v) + " fmsp-icon-lg",
-            "role": "img",
-            "aria_label": string(kind["type"])
-        }, [ui.text(glyph, "body")])
-    };
+    let visual = preview_visual(e, kind, is_dir_v, thumb_url, true);
     let body_kids = [];
     if select_mode {
         body_kids.push(ui.row([ui.node("span", {

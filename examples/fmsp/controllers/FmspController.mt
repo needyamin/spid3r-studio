@@ -70,12 +70,11 @@ public fn on_ready() {
         }), "ios_fs_listed");
         return;
     }
-    // Start localhost-only (127.0.0.1) loopback media bridge for desktop Video/Audio/Image/PDF playback.
+    // Start (or reuse) localhost-only (127.0.0.1) loopback media bridge for desktop thumbnails & playback.
     try {
         if string(state.get_or("media_base_url", "")) == "" {
-            let mres = share.start_local_media(br.session_nonce());
-            if errors.is_ok_result(mres) {
-                let minfo = mres["value"];
+            let minfo = share.preview_server_info();
+            if minfo["ok"] == true {
                 state.set("media_base_url", string(minfo["base"]));
                 state.set("media_nonce", string(minfo["token"]));
                 appkit.request_render();
@@ -83,6 +82,19 @@ public fn on_ready() {
         }
     } catch (_e) {
         let _ = _e;
+    }
+    // Background single-pass OS & all-drives index so MY FILES sidebar counts are exact without delaying startup.
+    if active_svc != null and active_svc.has_native_fs() {
+        let svc_ref = active_svc;
+        spawn (fn() {
+            try {
+                let counts = svc_ref.scan_os_categories(500, false);
+                state.set("os_cat_counts", counts);
+                appkit.request_render();
+            } catch (_e) {
+                let _ = _e;
+            }
+        });
     }
 }
 
@@ -403,26 +415,109 @@ public fn on_ios_fs_picker_listed(ev) {
     state.set("picker_loading", false);
 }
 
+fn ext_badge_of(name: string) -> string {
+    let s = string(name).trim();
+    let dot = -1;
+    let i = s.len() - 1;
+    while i > 0 {
+        if s.slice(i, i + 1) == "." {
+            dot = i;
+            break;
+        }
+        i -= 1;
+    }
+    if dot <= 0 or dot + 1 >= s.len() {
+        return "";
+    }
+    let ext = s.slice(dot + 1, s.len()).upper();
+    if ext.len() > 5 {
+        ext = ext.slice(0, 5);
+    }
+    return ext;
+}
+
+fn preview_kind_of(name: string, cat: string) -> string {
+    if cat == "image" or cat == "video" or cat == "audio" {
+        return cat;
+    }
+    let lo = string(name).lower();
+    if lo.ends_with(".pdf") {
+        return "pdf";
+    }
+    if lo.ends_with(".xls") or lo.ends_with(".xlsx") or lo.ends_with(".ods") or lo.ends_with(".csv") or lo.ends_with(".tsv") {
+        return "sheet";
+    }
+    if lo.ends_with(".ppt") or lo.ends_with(".pptx") or lo.ends_with(".odp") or lo.ends_with(".key") {
+        return "slide";
+    }
+    if lo.ends_with(".doc") or lo.ends_with(".docx") or lo.ends_with(".odt") or lo.ends_with(".rtf") or lo.ends_with(".pages") {
+        return "doc";
+    }
+    if lo.ends_with(".zip") or lo.ends_with(".rar") or lo.ends_with(".7z") or lo.ends_with(".tar") or lo.ends_with(".gz") or lo.ends_with(".bz2") or lo.ends_with(".iso") {
+        return "archive";
+    }
+    if lo.ends_with(".mt") or lo.ends_with(".matrix") or lo.ends_with(".js") or lo.ends_with(".ts") or lo.ends_with(".py") or lo.ends_with(".json") or lo.ends_with(".html") or lo.ends_with(".css") or lo.ends_with(".c") or lo.ends_with(".cpp") or lo.ends_with(".h") or lo.ends_with(".rs") or lo.ends_with(".go") or lo.ends_with(".sh") or lo.ends_with(".bat") or lo.ends_with(".ps1") or lo.ends_with(".toml") or lo.ends_with(".yml") or lo.ends_with(".yaml") or lo.ends_with(".xml") or lo.ends_with(".sql") {
+        return "code";
+    }
+    if lo.ends_with(".txt") or lo.ends_with(".md") or lo.ends_with(".log") or lo.ends_with(".srt") or lo.ends_with(".ini") or lo.ends_with(".cfg") or lo.ends_with(".env") {
+        return "text";
+    }
+    return "";
+}
+
+fn read_text_snippet(abs_path: string) -> string {
+    try {
+        let rr = read_file(abs_path);
+        if rr.is_err() {
+            return "";
+        }
+        let raw = string(rr.unwrap());
+        if raw == "" {
+            return "";
+        }
+        if raw.len() > 220 {
+            raw = raw.slice(0, 220);
+        }
+        let clean = raw.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "  ").trim();
+        if clean.len() > 160 {
+            clean = clean.slice(0, 160);
+        }
+        return clean;
+    } catch (_e) {
+        return "";
+    }
+}
+
 fn attach_desktop_previews(items: list) -> list {
     let ok_srv = share.ensure_preview_server();
-    if not ok_srv {
-        return items;
-    }
+    let snippet_budget = 40;
     let out = [];
     for item in items {
         if item["is_dir"] != true {
             let nm = string(item["name"]);
             let cat = entry_model.media_category(nm, false);
+            let pkind = preview_kind_of(nm, cat);
+            let badge = ext_badge_of(nm);
             let p = string(item["path"]);
-            if cat == "image" {
+            let sz = if item.has("size") {
+                int(item["size"]) } else {
+                0
+            };
+            if badge != "" {
+                item["ext_badge"] = badge;
+            }
+            if pkind != "" {
+                item["preview_kind"] = pkind;
+            }
+            if ok_srv and cat == "image" {
                 item["thumb_src"] = share.preview_url(p);
-            } elif cat == "video" {
-                let sz = if item.has("size") {
-                    int(item["size"]) } else {
-                    0
-                };
-                if sz > 0 and sz <= 52428800 {
-                    item["video_thumb_src"] = share.preview_url(p);
+            } elif ok_srv and cat == "video" and sz > 0 {
+                item["video_thumb_src"] = share.preview_url(p);
+            } elif (pkind == "text" or pkind == "code") and sz > 0 and sz <= 65536 and snippet_budget > 0 {
+                let snip = read_text_snippet(p);
+                if snip != "" {
+                    item["text_snippet"] = snip;
+                    snippet_budget -= 1;
                 }
             }
         }
@@ -765,6 +860,7 @@ public fn on_local_filter(ev) {
             let skey = string(state.get_or("local_sort_key", "name"));
             let sasc = state.get_or("local_sort_asc", true) == true;
             let raw = active_svc.list_os_by_category(filter, 500, false);
+            state.set("os_cat_counts", active_svc.os_category_counts());
             state.set(
                 "os_filter_entries",
                 attach_desktop_previews(entry_model.sort_entries_by(raw, skey, sasc))
@@ -2706,6 +2802,17 @@ public fn on_local_up(_ev) {
 
 public fn on_local_refresh(_ev) {
     refresh_local();
+    if active_svc != null and active_svc.has_native_fs() and state.get_or("os_filter_active", false) == true {
+        let flt = string(state.get_or("local_filter", "all"));
+        let skey = string(state.get_or("local_sort_key", "name"));
+        let sasc = state.get_or("local_sort_asc", true) == true;
+        let raw = active_svc.list_os_by_category(flt, 500, true);
+        state.set("os_cat_counts", active_svc.os_category_counts());
+        state.set(
+            "os_filter_entries",
+            attach_desktop_previews(entry_model.sort_entries_by(raw, skey, sasc))
+        );
+    }
 }
 
 public fn on_local_mkdir_field(ev) {

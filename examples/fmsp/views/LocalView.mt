@@ -56,7 +56,6 @@ public fn LocalView() -> map {
     let sidebar_open = state.get_or("sidebar_open", false) == true;
 
     let folders_n = 0;
-    let files_n = 0;
     let images_n = 0;
     let videos_n = 0;
     let audio_n = 0;
@@ -66,7 +65,6 @@ public fn LocalView() -> map {
         if is_d {
             folders_n += 1;
         } else {
-            files_n += 1;
             let cat = entry_model.media_category(string(e["name"]), false);
             if cat == "image" {
                 images_n += 1;
@@ -173,62 +171,20 @@ public fn LocalView() -> map {
     ];
 
     // Group 1: MY FILES + MULTIMEDIA FILTERS
-    let my_items = [
-    side_head("My Files"),
-    side_item(
-        "🗂",
-        "All Files",
-        string(entries.len()),
-        "local_filter",
-        "all",
-        filter == "all"
-    ),
-    side_item(
-        "🕒",
-        "Recents",
-        string(recents.len()),
-        "local_filter",
-        "recents",
-        filter == "recents"
-    ),
-    side_item(
-        "⭐",
-        "Favorites",
-        string(favorites.len()),
-        "local_filter",
-        "favorites",
-        filter == "favorites"
-    ),
-    side_item(
-        "📁",
-        "Folders",
-        string(folders_n),
-        "local_filter",
-        "folders",
-        filter == "folders"
-    ),
-    side_item(
-        "🖼",
-        "Images",
-        string(images_n),
-        "local_filter",
-        "images",
-        filter == "images"
-    ),
-    side_item(
-        "🎬",
-        "Videos",
-        string(videos_n),
-        "local_filter",
-        "videos",
-        filter == "videos"
-    ),
-    side_item("🎵", "Audio", string(audio_n), "local_filter", "audio", filter == "audio"),
-    side_item("📄", "Documents", string(docs_n), "local_filter", "docs", filter == "docs"),
-    ];
-    left_kids.push(ui.column(my_items, {
-        "cls": "fmsp-side-group", "gap": 2
-    }));
+    left_kids.push(
+        build_my_files_group(
+            entries.len(),
+            recents.len(),
+            favorites.len(),
+            folders_n,
+            images_n,
+            videos_n,
+            audio_n,
+            docs_n,
+            filter,
+            is_mobile
+        )
+    );
 
     // Group 2: PLACES & DRIVES
     if places.len() > 0 {
@@ -779,12 +735,7 @@ public fn LocalView() -> map {
     }
 
     // 7. Quiet Status Footer
-    right_kids.push(ui.row([ui.text(
-        string(visible.len()) + " items · " + string(folders_n) + " folders, " + string(files_n) + " files",
-        "caption"
-    ), ui.text(path, "mono"),], {
-        "cls": "fmsp-statusbar", "gap": 8
-    }));
+    right_kids.push(build_status_footer(visible, path));
 
     // =========================================================================
     // COMBINE 2-PANE WORKSPACE + FLOATING + BUTTON + MODALS
@@ -1842,6 +1793,81 @@ fn top_menu_row(icon: string, label: string, sub: string, event: string, arg: st
     }, [ui.text(icon, "body")]), ui.column(mid_kids, {
         "cls": "grow", "gap": 1
     }),], props);
+}
+
+fn build_my_files_group(
+    all_n: int,
+    recents_n: int,
+    favorites_n: int,
+    folders_n: int,
+    images_n: int,
+    videos_n: int,
+    audio_n: int,
+    docs_n: int,
+    filter: string,
+    is_mobile: bool
+) -> map {
+    let os_counts = state.peek_map("os_cat_counts");
+    let has_os = not is_mobile and os_counts.has("folders");
+    let fn_n = if has_os {
+        int(os_counts["folders"]) } else {
+        folders_n
+    };
+    let in_n = if has_os {
+        int(os_counts["images"]) } else {
+        images_n
+    };
+    let vn_n = if has_os {
+        int(os_counts["videos"]) } else {
+        videos_n
+    };
+    let an_n = if has_os {
+        int(os_counts["audio"]) } else {
+        audio_n
+    };
+    let dn_n = if has_os {
+        int(os_counts["docs"]) } else {
+        docs_n
+    };
+    let items = [
+    side_head("My Files"),
+    side_item("🗂", "All Files", string(all_n), "local_filter", "all", filter == "all"),
+    side_item("🕒", "Recents", string(recents_n), "local_filter", "recents", filter == "recents"),
+    side_item(
+        "⭐",
+        "Favorites",
+        string(favorites_n),
+        "local_filter",
+        "favorites",
+        filter == "favorites"
+    ),
+    side_item("📁", "Folders", string(fn_n), "local_filter", "folders", filter == "folders"),
+    side_item("🖼", "Images", string(in_n), "local_filter", "images", filter == "images"),
+    side_item("🎬", "Videos", string(vn_n), "local_filter", "videos", filter == "videos"),
+    side_item("🎵", "Audio", string(an_n), "local_filter", "audio", filter == "audio"),
+    side_item("📄", "Documents", string(dn_n), "local_filter", "docs", filter == "docs"),
+    ];
+    return ui.column(items, {
+        "cls": "fmsp-side-group", "gap": 2
+    });
+}
+
+fn build_status_footer(visible: list, path: string) -> map {
+    let vf = 0;
+    let vd = 0;
+    for ve in visible {
+        if ve["is_dir"] == true {
+            vd += 1;
+        } else {
+            vf += 1;
+        }
+    }
+    return ui.row([ui.text(
+        string(visible.len()) + " items · " + string(vd) + " folders, " + string(vf) + " files",
+        "caption"
+    ), ui.text(path, "mono"),], {
+        "cls": "fmsp-statusbar", "gap": 8
+    });
 }
 
 fn search_row(placeholder: string, event: string, value: string) -> map {
